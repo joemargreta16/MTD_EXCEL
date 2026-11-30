@@ -60,6 +60,20 @@ THEMES = {
     "Violet Haze":    {"header": "#4A235A", "on_header": "#FFFFFF", "accent": "#8E44AD", "on_accent": "#FFFFFF", "light": "#E8DAEF"},
 }
 ALIASES = {"gold": "Kantar Gold", "blue": "Classic Blue"}
+class ConversionCancelled(Exception):
+    pass
+
+
+SIDE_MODES = {
+    "Join (1 col)": "join",
+    "Indent (1 col)": "indent",
+    "Split (Auto up to 5)": "split_auto",
+    "Split (2 levels)": "split_2",
+    "Split (3 levels)": "split_3",
+    "Split (4 levels)": "split_4",
+    "Split (5 levels)": "split_5",
+}
+
 SIG_PALETTES = {
     "Emerald & Crimson":   ("#2E7D32", "#C62828"),
     "Forest & Coral Red":  ("#1E8449", "#E74C3C"),
@@ -347,7 +361,10 @@ def expand_side(ax):
     out = []
     for e in ax["elements"]:
         for sub_e in nested:
-            parts = [x for x in (e.get("label", ""), sub_e.get("label", "")) if x]
+            e_path = list(e.get("side_path") or [e.get("label", "")])
+            s_path = list(sub_e.get("side_path") or [sub_e.get("label", "")])
+            side_path = e_path + s_path
+            parts = [x for x in side_path if x]
             is_base = (e.get("type") == "Base" or sub_e.get("type") == "Base")
             out.append({
                 "depth": e.get("depth", 0) + sub_e.get("depth", 0),
@@ -356,6 +373,7 @@ def expand_side(ax):
                 "mdm": sub_e.get("mdm") or e.get("mdm", ""),
                 "type": "Base" if is_base else (sub_e.get("type") or e.get("type", "")),
                 "label": " | ".join(parts),
+                "side_path": side_path,
                 "expression": sub_e.get("expression") or e.get("expression", ""),
                 "has_cell_values": bool(e.get("has_cell_values", True) and sub_e.get("has_cell_values", True)),
                 "style_attrs": sub_e.get("style_attrs") or e.get("style_attrs") or {},
@@ -630,7 +648,8 @@ def element_style(e):
 def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_cols=True,
                 group=False, collapsed=False, map_mode="auto", sig_test=False, sig_threshold="Any",
                 sig_inc_color="#2E7D32", sig_dec_color="#C62828",
-                sig_exclude="Unweighted Base, Weighted Base, Effective Base"):
+                sig_exclude="Unweighted Base, Weighted Base, Effective Base",
+                side_mode="join"):
     T = THEME
     hide = True
 
@@ -653,9 +672,23 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
     groups, n_top, note, n_hidden_cols, col_report = top_layout(info, layer, hide, omit_hidden_cols, map_mode)
     if note:
         log(f"  {name}: columns - {note}")
+
+    side_cols = 1
+    if side_mode == "split_auto":
+        max_lvl = max((len(e.get("side_path") or [e["label"]])
+                       for ax in side_axes for e in ax["elements"]), default=1)
+        side_cols = min(5, max(1, max_lvl))
+    elif side_mode.startswith("split_"):
+        try:
+            side_cols = max(1, min(5, int(side_mode.split("_")[1])))
+        except ValueError:
+            side_cols = 1
+    data_col0 = 2 + side_cols
+    info["side_cols"] = side_cols
+
     vis_cols = [c for _, cols in groups for c in cols]
     col_groups = [(ai, tuple(c[1][:-1])) for ai, (_, cols) in enumerate(groups) for c in cols]
-    last_col = 2 + len(vis_cols)
+    last_col = (data_col0 - 1) + len(vis_cols)
 
     link(ws, r0, 1, "ToC", f"A{toc_row}", "Table of Contents",
          tfm(size=11, color=T["accent"], align="left"))
@@ -675,7 +708,7 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                 align="center", valign="vcenter", wrap=True, nf="@")
     for li in range(levels):
         srow(banner_r + 1 + li, th(30 if li == levels - 1 else 15.75))
-    c = 3
+    c = data_col0
     for text, cols in groups:
         if len(cols) > 1:
             merge(ws, banner_r, c, banner_r, c + len(cols) - 1, text, f_ban)
@@ -762,10 +795,28 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
             bg = s_bg or (T["light"] if is_base else WHITE)
             border = "mtd_top" if r == a_start else "mtd"
             fcolor = _contrast_text(bg, s_color)
-            merge(ws, r, 2, r + n_items - 1, 2, e["label"],
-                  tfm(6, bold=is_base or s_bold, italic=s_italic, color=fcolor, bg=bg,
-                      border=border, align="left", valign="vcenter", wrap=True, nf="@",
-                      indent=min(e["depth"], 15)))
+            sp = list(e.get("side_path") or [e["label"]])
+            if side_cols > 1:
+                if len(sp) > side_cols:
+                    sp = sp[:side_cols - 1] + [" | ".join(x for x in sp[side_cols - 1:] if x)]
+                elif len(sp) < side_cols:
+                    sp = sp + [""] * (side_cols - len(sp))
+                for sc_i, sc_txt in enumerate(sp):
+                    merge(ws, r, 2 + sc_i, r + n_items - 1, 2 + sc_i, sc_txt,
+                          tfm(6, bold=is_base or s_bold, italic=s_italic, color=fcolor, bg=bg,
+                              border=border, align="left", valign="vcenter", wrap=True, nf="@",
+                              indent=min(e["depth"], 15) if sc_i == side_cols - 1 else 0))
+            else:
+                if side_mode == "indent" and len(sp) > 1:
+                    disp_lbl = sp[-1] or e["label"]
+                    disp_indent = min(e["depth"] + len(sp) - 1, 15)
+                else:
+                    disp_lbl = e["label"]
+                    disp_indent = min(e["depth"], 15)
+                merge(ws, r, 2, r + n_items - 1, 2, disp_lbl,
+                      tfm(6, bold=is_base or s_bold, italic=s_italic, color=fcolor, bg=bg,
+                          border=border, align="left", valign="vcenter", wrap=True, nf="@",
+                          indent=disp_indent))
             row_cells = [layer.get((key_r, dj)) for dj, _, _ in vis_cols]
             for k in range(n_items):
                 rr = r + k
@@ -805,15 +856,15 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                             6, bold=c_bold, italic=s_italic, color=c_col, bg=c_bg,
                             border=row_border, align="center", valign="vcenter", nf=nfmt)
                     if isinstance(v, (int, float)):
-                        ws.write_number(rr0, 2 + cj, v, final_fmt)
+                        ws.write_number(rr0, (data_col0 - 1) + cj, v, final_fmt)
                     elif v is None or v == "":
-                        ws.write_blank(rr0, 2 + cj, None, final_fmt)
+                        ws.write_blank(rr0, (data_col0 - 1) + cj, None, final_fmt)
                     else:
-                        put(ws, rr, 3 + cj, v, final_fmt)
+                        put(ws, rr, data_col0 + cj, v, final_fmt)
                     prev_v = v
 
                 if is_base and k >= 1:
-                    merge(ws, rr, 3, rr, last_col, None,
+                    merge(ws, rr, data_col0, rr, last_col, None,
                           tfm(6, bold=True, color=fcolor, bg=bg, border="mtd",
                               align="center", nf="0%"))
             r += n_items
@@ -826,10 +877,11 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
 
     f_blank = tfm(6, bold=True, bg=WHITE, border="mtd", align="center", nf="0")
     merge(ws, r, 1, r + 1, 1, None, f_blank)
-    merge(ws, r, 2, r + 1, 2, None, f_blank)
+    for sc_i in range(side_cols):
+        merge(ws, r, 2 + sc_i, r + 1, 2 + sc_i, None, f_blank)
     for k in range(2):
         srow(r + k, th(12.75))
-        merge(ws, r + k, 3, r + k, last_col, None, f_blank)
+        merge(ws, r + k, data_col0, r + k, last_col, None, f_blank)
     body_end = r + 1
     put(ws, body_end + 2, 1, info.get("prepared_for", "Prepared for "), tfm())
     srow(body_end + 1, th(12.75))
@@ -849,7 +901,8 @@ def build_main_sheets(wb, mtd_path, tables, infos, wave, convert_numbers, log, p
                       layout="single", renumber=True, group_rows=True, collapse_groups=False,
                       map_mode="auto", sig_test=False, sig_threshold="Any",
                       sig_inc_color="#2E7D32", sig_dec_color="#C62828",
-                      sig_exclude="Unweighted Base, Weighted Base, Effective Base"):
+                      sig_exclude="Unweighted Base, Weighted Base, Effective Base",
+                      side_mode="join", cancel_event=None):
     T = THEME
     used = {"toc", "all_tables"}
     multi = layout == "multi"
@@ -884,10 +937,14 @@ def build_main_sheets(wb, mtd_path, tables, infos, wave, convert_numbers, log, p
         if sig_exclude:
             put(toc, 4, 3, f"Excluded: {sig_exclude}", fm(size=10, italic=True, align="left"))
 
-    def set_widths(sheet):
+    def set_widths(sheet, s_cols=1):
         sheet.set_column(0, 0, 6)
-        sheet.set_column(1, 1, 50)
-        sheet.set_column(2, 200, TABLE_COL_WIDTH)
+        if s_cols > 1:
+            sheet.set_column(1, s_cols, 24)
+            sheet.set_column(1 + s_cols, 200 + s_cols, TABLE_COL_WIDTH)
+        else:
+            sheet.set_column(1, 1, 50)
+            sheet.set_column(2, 200, TABLE_COL_WIDTH)
 
     if ws is not None:
         set_widths(ws)
@@ -899,7 +956,10 @@ def build_main_sheets(wb, mtd_path, tables, infos, wave, convert_numbers, log, p
     r0 = 1
     total = len(tables) if hasattr(tables, "__len__") else None
     count = 0
+    max_side_cols = 1
     for i, t in enumerate(tables):
+        if cancel_event is not None and cancel_event.is_set():
+            raise ConversionCancelled("Conversion cancelled by user.")
         count += 1
         mtd_name = t.get("Name", f"T{i + 1}")
         info = infos[i] if infos is not None else build_table_info(t)
@@ -924,11 +984,17 @@ def build_main_sheets(wb, mtd_path, tables, infos, wave, convert_numbers, log, p
                                     sig_threshold=sig_threshold,
                                     sig_inc_color=sig_inc_color,
                                     sig_dec_color=sig_dec_color,
-                                    sig_exclude=sig_exclude)
+                                    sig_exclude=sig_exclude,
+                                    side_mode=side_mode)
+        sc = info.get("side_cols", 1)
+        if sc > max_side_cols:
+            max_side_cols = sc
         if infos is None:
             t.clear()
         if multi:
-            ws.freeze_panes(info["freeze_rows"], 2)
+            if sc > 1:
+                set_widths(ws, sc)
+            ws.freeze_panes(info["freeze_rows"], 1 + sc)
         elif r0 - 1 > EXCEL_MAX_ROWS:
             total_str = f" of {total}" if total is not None else ""
             raise ValueError(
@@ -944,6 +1010,9 @@ def build_main_sheets(wb, mtd_path, tables, infos, wave, convert_numbers, log, p
         if i and i % 100 == 0:
             log(f"  {i}" + (f" / {total}" if total else "") + " tables written")
 
+    if not multi and max_side_cols > 1 and ws is not None:
+        set_widths(ws, max_side_cols)
+        ws.freeze_panes(0, 1 + max_side_cols)
     last = 7 + count
     toc.autofilter(6, 0, max(7, last - 1), 3)
     toc.freeze_panes(7, 0)
@@ -1200,6 +1269,7 @@ def convert_mtd_to_excel(mtd_path, xlsx_path, wave="AdHoc", include_unpopulated=
                          map_mode="auto", sig_test=False, sig_threshold="Any",
                          sig_inc_color="#2E7D32", sig_dec_color="#C62828",
                          sig_exclude="Unweighted Base, Weighted Base, Effective Base",
+                         side_mode="join", cancel_event=None,
                          log=print, progress=None):
     global _WB, _FMT
     if xlsxwriter is None:
@@ -1265,7 +1335,8 @@ def convert_mtd_to_excel(mtd_path, xlsx_path, wave="AdHoc", include_unpopulated=
                                  group_rows=group_rows, collapse_groups=collapse_groups,
                                  map_mode=map_mode, sig_test=sig_test, sig_threshold=sig_threshold,
                                  sig_inc_color=sig_inc_color, sig_dec_color=sig_dec_color,
-                                 sig_exclude=sig_exclude)
+                                 sig_exclude=sig_exclude, side_mode=side_mode,
+                                 cancel_event=cancel_event)
         if stream_stats is not None:
             if stream_stats["written"] == 0:
                 raise ValueError("No tables to export (nothing selected, or no populated tables in this "
@@ -1481,10 +1552,15 @@ def run_gui():
         _w.bind("<Leave>", lambda _e: opt_canvas.unbind_all("<MouseWheel>"))
 
     wave_var = tk.StringVar(value="AdHoc")
+    side_mode_var = tk.StringVar(value="Join (1 col)")
     wave_row = ttk.Frame(opt)
     wave_row.pack(fill="x", pady=(0, 6))
     ttk.Label(wave_row, text="Wave:").pack(side="left")
-    ttk.Entry(wave_row, textvariable=wave_var, width=28).pack(side="left", padx=8)
+    ttk.Entry(wave_row, textvariable=wave_var, width=18).pack(side="left", padx=(6, 12))
+    ttk.Label(wave_row, text="Side nesting:").pack(side="left")
+    side_combo = ttk.Combobox(wave_row, textvariable=side_mode_var,
+                              values=list(SIDE_MODES.keys()), state="readonly", width=18)
+    side_combo.pack(side="left", padx=6)
     numbers_var = tk.BooleanVar(value=True)
     unpop_var = tk.BooleanVar(value=False)
     extra_var = tk.BooleanVar(value=False)
@@ -1581,10 +1657,13 @@ def run_gui():
             opt_canvas.yview_moveto(0.0)
     sig_test_var.trace_add("write", toggle_sig_test)
 
+    cancel_event = threading.Event()
     runrow = ttk.Frame(left)
     runrow.grid(row=5, column=0, sticky="ew", pady=(2, 4))
     convert_btn = ttk.Button(runrow, text="Convert All", style="Accent.TButton")
     convert_btn.pack(side="left")
+    cancel_btn = ttk.Button(runrow, text="Stop", state="disabled")
+    cancel_btn.pack(side="left", padx=(6, 0))
     pb = ttk.Progressbar(runrow, maximum=100)
     pb.pack(side="left", fill="x", expand=True, padx=12)
 
@@ -1826,7 +1905,7 @@ def run_gui():
         if path in state["tables"]:
             apply_picker(path)
             return
-        status_var.set(f"Reading tables from {os.path.basename(path)}…")
+        status_var.set(f"Reading tables from {os.path.basename(path)}â€¦")
         pb.configure(mode="indeterminate")
         pb.start(12)
 
@@ -1893,34 +1972,48 @@ def run_gui():
         total = len(files)
         done = 0
         for p in files:
+            if cancel_event.is_set():
+                break
             iid = iids.get(p)
             dst = os.path.splitext(p)[0] + ".xlsx"
             if iid:
-                msgq.put(("row", iid, "Running…"))
+                msgq.put(("row", iid, "Runningâ€¦"))
             try:
                 convert_mtd_to_excel(p, dst, log=lambda m: msgq.put(("log", m)),
-                                     progress=None, table_names=selections.get(p), **kw)
+                                     progress=None, table_names=selections.get(p),
+                                     cancel_event=cancel_event, **kw)
                 if iid:
                     msgq.put(("row", iid, "Done"))
                 msgq.put(("log", f"OK  {os.path.basename(p)} -> {dst}"))
                 if open_after:
                     msgq.put(("open", dst))
+            except ConversionCancelled:
+                if iid:
+                    msgq.put(("row", iid, "Stopped"))
+                msgq.put(("log", f"STOPPED {os.path.basename(p)} (cancelled by user)"))
+                msgq.put(("batch_cancelled", done))
+                return
             except Exception as exc:
                 if iid:
                     msgq.put(("row", iid, "Error"))
                 msgq.put(("log", f"ERROR {os.path.basename(p)}: {exc}"))
             done += 1
             msgq.put(("progress", int(100 * done / total)))
-        msgq.put(("batch_done", total))
+        if cancel_event.is_set():
+            msgq.put(("batch_cancelled", done))
+        else:
+            msgq.put(("batch_done", total))
 
     def start():
         files = list(state["items"].keys())
         if not files:
-            messagebox.showwarning(GUI_NAME, "The queue is empty. Use Browse Files… first.")
+            messagebox.showwarning(GUI_NAME, "The queue is empty. Use Browse Filesâ€¦ first.")
             return
+        cancel_event.clear()
         convert_btn.configure(state="disabled")
+        cancel_btn.configure(state="normal")
         pb["value"] = 0
-        status_var.set(f"Converting {len(files)} file(s)…")
+        status_var.set(f"Converting {len(files)} file(s)â€¦")
         logbox.configure(state="normal")
         logbox.delete("1.0", "end")
         logbox.configure(state="disabled")
@@ -1935,7 +2028,8 @@ def run_gui():
                   sig_threshold=sig_threshold_var.get(),
                   sig_inc_color=sig_inc_var.get(),
                   sig_dec_color=sig_dec_var.get(),
-                  sig_exclude=sig_exclude_var.get())
+                  sig_exclude=sig_exclude_var.get(),
+                  side_mode=SIDE_MODES.get(side_mode_var.get(), "join"))
         selections = {p: state["sel"].get(p) for p in files}
         iids = dict(state["items"])
         threading.Thread(target=worker, args=(files, kw, selections, iids, open_var.get()),
@@ -1975,12 +2069,23 @@ def run_gui():
                         pass
                 elif kind == "batch_done":
                     convert_btn.configure(state="normal")
+                    cancel_btn.configure(state="disabled")
                     status_var.set(f"Batch complete: {payload} file(s) processed.")
+                elif kind == "batch_cancelled":
+                    convert_btn.configure(state="normal")
+                    cancel_btn.configure(state="disabled")
+                    status_var.set(f"Conversion stopped ({payload} file(s) completed).")
         except queue.Empty:
             pass
         root.after(100, poll)
 
+    def stop_batch():
+        cancel_event.set()
+        cancel_btn.configure(state="disabled")
+        status_var.set("Stoppingâ€¦")
+
     convert_btn.configure(command=start)
+    cancel_btn.configure(command=stop_batch)
     poll()
     root.mainloop()
 
