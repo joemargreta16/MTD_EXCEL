@@ -1,0 +1,4 @@
+Reading C:/Users/GretaJ/OneDrive - Kantar/Documents/Runs/PYTHON/MTD_EXCEL/Material_Demo/WAD26BC_RFS_202643.mtd
+Found 3137 table(s); 3 selected
+  T1: columns - data layout = all elements (hidden included) (92 column(s) stored)
+ERROR WAD26BC_RFS_202643.mtd: cannot access local variable 'side_axes' where it is not associated with a value
