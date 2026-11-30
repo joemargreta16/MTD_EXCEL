@@ -673,6 +673,8 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
     if note:
         log(f"  {name}: columns - {note}")
 
+    side_axes = info["side_axes"] or [{"label": "", "name": "", "mdm": "",
+                                       "elements": info["side_rows"]}]
     side_cols = 1
     if side_mode == "split_auto":
         max_lvl = max((len(e.get("side_path") or [e["label"]])
