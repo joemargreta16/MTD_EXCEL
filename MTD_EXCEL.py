@@ -68,10 +68,6 @@ SIDE_MODES = {
     "Join (1 col)": "join",
     "Indent (1 col)": "indent",
     "Split (Auto up to 5)": "split_auto",
-    "Split (2 levels)": "split_2",
-    "Split (3 levels)": "split_3",
-    "Split (4 levels)": "split_4",
-    "Split (5 levels)": "split_5",
 }
 
 SIG_PALETTES = {
@@ -649,6 +645,7 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                 group=False, collapsed=False, map_mode="auto", sig_test=False, sig_threshold="Any",
                 sig_inc_color="#2E7D32", sig_dec_color="#C62828",
                 sig_exclude="Unweighted Base, Weighted Base, Effective Base",
+                sig_include_cols="",
                 side_mode="join"):
     T = THEME
     hide = True
@@ -690,6 +687,17 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
 
     vis_cols = [c for _, cols in groups for c in cols]
     col_groups = [(ai, tuple(c[1][:-1])) for ai, (_, cols) in enumerate(groups) for c in cols]
+    if isinstance(sig_include_cols, str):
+        inc_col_terms = tuple(x.strip().lower() for x in re.split(r"[,;]", sig_include_cols) if x.strip())
+    else:
+        inc_col_terms = tuple(str(x).strip().lower() for x in (sig_include_cols or ()) if str(x).strip())
+    if sig_test and inc_col_terms:
+        col_sig_included = [
+            any(term in lbl.lower() for lbl in path if lbl for term in inc_col_terms)
+            for _, path, _ in vis_cols
+        ]
+    else:
+        col_sig_included = [True] * len(vis_cols)
     last_col = (data_col0 - 1) + len(vis_cols)
 
     link(ws, r0, 1, "ToC", f"A{toc_row}", "Table of Contents",
@@ -837,7 +845,8 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                     raw = vals[k] if vals is not None and k < len(vals) else None
                     v, nfmt = convert_value(raw, convert_numbers)
                     sig_dir = 0
-                    if sig_test and not is_base and not row_sig_excluded and isinstance(v, (int, float)) and prev_v is not None and isinstance(prev_v, (int, float)):
+                    col_inc = col_sig_included[cj]
+                    if sig_test and col_inc and not is_base and not row_sig_excluded and isinstance(v, (int, float)) and prev_v is not None and isinstance(prev_v, (int, float)):
                         diff = v - prev_v
                         eff_thresh = (threshold_val / 100.0) if (convert_numbers and nfmt and nfmt.endswith("%")) else threshold_val
                         if abs(diff) >= eff_thresh:
@@ -863,7 +872,8 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                         ws.write_blank(rr0, (data_col0 - 1) + cj, None, final_fmt)
                     else:
                         put(ws, rr, data_col0 + cj, v, final_fmt)
-                    prev_v = v
+                    if col_inc:
+                        prev_v = v
 
                 if is_base and k >= 1:
                     merge(ws, rr, data_col0, rr, last_col, None,
@@ -904,6 +914,7 @@ def build_main_sheets(wb, mtd_path, tables, infos, wave, convert_numbers, log, p
                       map_mode="auto", sig_test=False, sig_threshold="Any",
                       sig_inc_color="#2E7D32", sig_dec_color="#C62828",
                       sig_exclude="Unweighted Base, Weighted Base, Effective Base",
+                      sig_include_cols="",
                       side_mode="join", cancel_event=None):
     T = THEME
     used = {"toc", "all_tables"}
@@ -937,7 +948,9 @@ def build_main_sheets(wb, mtd_path, tables, infos, wave, convert_numbers, log, p
         put(toc, 3, 4, "Decrease (-)", fm(size=11, bold=True, color=_contrast_text(sig_dec_color),
                                           bg=sig_dec_color, border="mtd", align="center"))
         if sig_exclude:
-            put(toc, 4, 3, f"Excluded: {sig_exclude}", fm(size=10, italic=True, align="left"))
+            put(toc, 4, 3, f"Excluded rows: {sig_exclude}", fm(size=10, italic=True, align="left"))
+        if sig_include_cols:
+            put(toc, 5, 3, f"Included cols: {sig_include_cols}", fm(size=10, italic=True, align="left"))
 
     def set_widths(sheet, s_cols=1):
         sheet.set_column(0, 0, 6)
@@ -987,6 +1000,7 @@ def build_main_sheets(wb, mtd_path, tables, infos, wave, convert_numbers, log, p
                                     sig_inc_color=sig_inc_color,
                                     sig_dec_color=sig_dec_color,
                                     sig_exclude=sig_exclude,
+                                    sig_include_cols=sig_include_cols,
                                     side_mode=side_mode)
         sc = info.get("side_cols", 1)
         if sc > max_side_cols:
@@ -1271,6 +1285,7 @@ def convert_mtd_to_excel(mtd_path, xlsx_path, wave="AdHoc", include_unpopulated=
                          map_mode="auto", sig_test=False, sig_threshold="Any",
                          sig_inc_color="#2E7D32", sig_dec_color="#C62828",
                          sig_exclude="Unweighted Base, Weighted Base, Effective Base",
+                         sig_include_cols="",
                          side_mode="join", cancel_event=None,
                          log=print, progress=None):
     global _WB, _FMT
@@ -1337,7 +1352,8 @@ def convert_mtd_to_excel(mtd_path, xlsx_path, wave="AdHoc", include_unpopulated=
                                  group_rows=group_rows, collapse_groups=collapse_groups,
                                  map_mode=map_mode, sig_test=sig_test, sig_threshold=sig_threshold,
                                  sig_inc_color=sig_inc_color, sig_dec_color=sig_dec_color,
-                                 sig_exclude=sig_exclude, side_mode=side_mode,
+                                 sig_exclude=sig_exclude, sig_include_cols=sig_include_cols,
+                                 side_mode=side_mode,
                                  cancel_event=cancel_event)
         if stream_stats is not None:
             if stream_stats["written"] == 0:
@@ -1577,6 +1593,7 @@ def run_gui():
     sig_inc_var = tk.StringVar(value="#2E7D32")
     sig_dec_var = tk.StringVar(value="#C62828")
     sig_exclude_var = tk.StringVar(value="Unweighted Base, Weighted Base, Effective Base")
+    sig_include_cols_var = tk.StringVar(value="")
 
     for t, v in [
             ("Convert numeric text to numbers (counts, percentages)", numbers_var),
@@ -1642,11 +1659,16 @@ def run_gui():
     ttk.Label(sig_exclude_frame, text="Exclude rows:").pack(side="left", padx=(20, 4))
     ttk.Entry(sig_exclude_frame, textvariable=sig_exclude_var, width=44).pack(side="left", fill="x", expand=True)
 
+    sig_include_frame = ttk.Frame(opt)
+    ttk.Label(sig_include_frame, text="Include cols:").pack(side="left", padx=(20, 4))
+    ttk.Entry(sig_include_frame, textvariable=sig_include_cols_var, width=44).pack(side="left", fill="x", expand=True)
+
     def toggle_sig_test(*args):
         if sig_test_var.get():
             threshold_combo.configure(state="readonly")
             sig_colors_frame.pack(fill="x", pady=(4, 0))
             sig_exclude_frame.pack(fill="x", pady=(4, 0))
+            sig_include_frame.pack(fill="x", pady=(4, 0))
             opt.update_idletasks()
             opt_canvas.configure(scrollregion=opt_canvas.bbox("all"))
             opt_canvas.yview_moveto(1.0)
@@ -1654,6 +1676,7 @@ def run_gui():
             threshold_combo.configure(state="disabled")
             sig_colors_frame.pack_forget()
             sig_exclude_frame.pack_forget()
+            sig_include_frame.pack_forget()
             opt.update_idletasks()
             opt_canvas.configure(scrollregion=opt_canvas.bbox("all"))
             opt_canvas.yview_moveto(0.0)
@@ -2031,6 +2054,7 @@ def run_gui():
                   sig_inc_color=sig_inc_var.get(),
                   sig_dec_color=sig_dec_var.get(),
                   sig_exclude=sig_exclude_var.get(),
+                  sig_include_cols=sig_include_cols_var.get(),
                   side_mode=SIDE_MODES.get(side_mode_var.get(), "join"))
         selections = {p: state["sel"].get(p) for p in files}
         iids = dict(state["items"])
