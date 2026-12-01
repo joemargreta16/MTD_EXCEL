@@ -253,7 +253,7 @@ def hidden_flags(*attr_dicts):
                 if "column" in lk: as_col = True
                 elif "row" in lk: as_row = True
                 else: as_row = as_col = True
-            elif lk in ("visible", "isvisible") and lv in ("false", "0", "no"):
+            elif lk in ("visible", "isvisible", "shownontable", "isshown") and lv in ("false", "0", "no"):
                 as_row = as_col = True
             elif lk == "display" and lv == "none":
                 as_row = as_col = True
@@ -675,7 +675,8 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
     side_cols = 1
     if side_mode == "split_auto":
         max_lvl = max((len(e.get("side_path") or [e["label"]])
-                       for ax in side_axes for e in ax["elements"]), default=1)
+                       for ax in side_axes for e in ax["elements"]
+                       if not (hide and e["hidden_side"])), default=1)
         side_cols = min(5, max(1, max_lvl))
     elif side_mode.startswith("split_"):
         try:
