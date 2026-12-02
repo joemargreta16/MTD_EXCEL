@@ -404,8 +404,15 @@ def parse_cell_values(table, n_items=0):
         data = {}
         for row in layer.findall("row"):
             attrib = row.attrib
-            m = ROW_RC_RE.match(attrib.get("Row", ""))
-            if not m:
+            r_str = attrib.get("Row", "")
+            if len(r_str) < 4 or r_str[0] not in ("r", "R"):
+                continue
+            r_part, sep, c_part = r_str[1:].partition(":")
+            if not sep:
+                continue
+            try:
+                r_i, c_i = int(r_part), int(c_part)
+            except ValueError:
                 continue
             get = attrib.get
             vals = []
@@ -422,7 +429,7 @@ def parse_cell_values(table, n_items=0):
                         break
                     vals.append(v)
                     i += 1
-            r_i, c_i = int(m.group(1)), int(m.group(2))
+
             if n_items and len(vals) > n_items and len(vals) % n_items == 0:
                 chunks = len(vals) // n_items
                 for j in range(chunks):
@@ -778,6 +785,7 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
     else:
         excluded_terms = tuple(str(x).strip().lower() for x in (sig_exclude or ()) if str(x).strip())
 
+    fmt_cache = {}
     for ax in side_axes:
         if not ax["elements"]:
             continue
@@ -836,7 +844,6 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                 prev_v = None
                 prev_grp = None
                 row_border = border if k == 0 else "mtd"
-                fmt_cache = {}
                 rr0 = rr - 1
                 for cj, vals in enumerate(row_cells):
                     cur_grp = col_groups[cj]
@@ -853,7 +860,7 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                         if abs(diff) >= eff_thresh:
                             sig_dir = 1 if diff > 0 else -1
                     c_bold = True if sig_dir else (is_base or s_bold or cj == 0)
-                    fkey = (c_bold, sig_dir, nfmt)
+                    fkey = (c_bold, sig_dir, nfmt, bg, fcolor, s_italic, row_border)
                     final_fmt = fmt_cache.get(fkey)
                     if final_fmt is None:
                         if sig_dir == 1:
@@ -1070,7 +1077,101 @@ def _bytes_attrs(raw):
             for k, v in _ATTR_RE.findall(raw)}
 
 
+_IO_BUF_SIZE = 8 * 1024 * 1024
+
+
+def _is_network_path(path):
+    p = os.path.abspath(str(path))
+    if p.startswith("\\\\"):
+        return True
+    if sys.platform.startswith("win"):
+        try:
+            import ctypes
+            drive = os.path.splitdrive(p)[0]
+            if drive:
+                return ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") == 4
+        except Exception:
+            pass
+    return False
+
+
+def _iter_table_blocks_buffered(path, chunk_size=_IO_BUF_SIZE):
+    """Yield (raw_table_bytes, tag_end_offset, attrs) sequentially using large buffered reads."""
+    buf = b""
+    eof = False
+    with open(path, "rb", buffering=chunk_size) as f:
+        while True:
+            pos = buf.find(b"<Table")
+            while pos == -1:
+                if eof:
+                    return
+                tail = buf[-16:] if len(buf) >= 16 else buf
+                chunk = f.read(chunk_size)
+                if not chunk:
+                    eof = True
+                    buf = tail
+                else:
+                    buf = tail + chunk
+                pos = buf.find(b"<Table")
+            if pos > 0:
+                buf = buf[pos:]
+            while len(buf) < 32768 and not eof:
+                chunk = f.read(chunk_size)
+                if not chunk:
+                    eof = True
+                    break
+                buf += chunk
+            m = _TABLE_TAG_RE.match(buf[:32768])
+            if not m:
+                buf = buf[6:]
+                continue
+            attrs = _bytes_attrs(m.group(1))
+            body = m.end()
+            if m.group(1).rstrip().endswith(b"/"):
+                end = body
+            else:
+                end_tag = buf.find(b"</Table>", body)
+                while end_tag == -1 and not eof:
+                    chunk = f.read(chunk_size)
+                    if not chunk:
+                        eof = True
+                        break
+                    search_from = max(body, len(buf) - 16)
+                    buf += chunk
+                    end_tag = buf.find(b"</Table>", search_from)
+                end = len(buf) if end_tag == -1 else end_tag + 8
+            yield buf[:end], body, attrs
+            buf = buf[max(end, body):]
+
+
+def _parse_table_summary(block, body, end, attrs):
+    has_data, rp, tries = False, block.find(b"<row", body, end), 0
+    while rp != -1 and tries < 5:
+        head = block[rp:rp + 600].split(b">", 1)[0]
+        if re.match(rb"<row\s", head) and re.search(rb"\sc1\s*=", head):
+            has_data = True
+            break
+        rp = block.find(b"<row", rp + 4, end)
+        tries += 1
+    annots = []
+    ap = block.find(b'Position="LeftHeader"', body, end)
+    if ap != -1:
+        a0 = block.rfind(b"<Annotation", body, ap)
+        am = _ANNOT_TAG_RE.match(block[a0:a0 + 100000]) if a0 != -1 else None
+        if am:
+            a = _bytes_attrs(am.group(1))
+            annots = [("LeftHeader", a.get("Specification", ""), a.get("Text", ""))]
+    title, base = title_and_base(_AttrBag(attrs), annots)
+    return {"name": attrs["Name"], "title": title, "base": base, "has_data": has_data}
+
+
 def _list_tables_fast(path):
+    if _is_network_path(path):
+        out = []
+        for block, body, attrs in _iter_table_blocks_buffered(path):
+            if attrs.get("Name") is not None:
+                out.append(_parse_table_summary(block, body, len(block), attrs))
+        return out
     import mmap
     out = []
     with open(path, "rb") as f:
@@ -1092,37 +1193,20 @@ def _list_tables_fast(path):
                     end = mm.find(b"</Table>", body)
                     end = size if end == -1 else end
                 if attrs.get("Name") is not None:
-                    has_data, rp, tries = False, mm.find(b"<row", body, end), 0
-                    while rp != -1 and tries < 5:
-                        head = mm[rp:rp + 600].split(b">", 1)[0]
-                        if re.match(rb"<row\s", head) and re.search(rb"\sc1\s*=", head):
-                            has_data = True
-                            break
-                        rp = mm.find(b"<row", rp + 4, end)
-                        tries += 1
-                    annots = []
-                    ap = mm.find(b'Position="LeftHeader"', body, end)
-                    if ap != -1:
-                        a0 = mm.rfind(b"<Annotation", body, ap)
-                        am = _ANNOT_TAG_RE.match(mm[a0:a0 + 100000]) if a0 != -1 else None
-                        if am:
-                            a = _bytes_attrs(am.group(1))
-                            annots = [("LeftHeader", a.get("Specification", ""), a.get("Text", ""))]
-                    title, base = title_and_base(_AttrBag(attrs), annots)
-                    out.append({"name": attrs["Name"], "title": title, "base": base,
-                                "has_data": has_data})
+                    out.append(_parse_table_summary(mm, body, end, attrs))
                 pos = mm.find(b"<Table", max(end, body))
     return out
 
 
 def _list_tables_slow(mtd_path):
     out = []
-    for _ev, el in ET.iterparse(mtd_path, events=("end",)):
-        if el.tag == "Table" and el.get("Name") is not None:
-            title, base = title_and_base(el, parse_annotations(el.find("Annotations")))
-            out.append({"name": el.get("Name"), "title": title, "base": base,
-                        "has_data": table_has_data(el)})
-            el.clear()
+    with open(mtd_path, "rb", buffering=_IO_BUF_SIZE) as f:
+        for _ev, el in ET.iterparse(f, events=("end",)):
+            if el.tag == "Table" and el.get("Name") is not None:
+                title, base = title_and_base(el, parse_annotations(el.find("Annotations")))
+                out.append({"name": el.get("Name"), "title": title, "base": base,
+                            "has_data": table_has_data(el)})
+                el.clear()
     return out
 
 
@@ -1214,12 +1298,23 @@ def build_extra_sheets(wb, root, tables, infos, used, include_routing):
 
 
 def _extract_selected_tables_fast(mtd_path, wanted):
-    """Scan <Table ...> blocks via mmap and parse only the selected table names."""
-    import mmap
+    """Scan <Table ...> blocks via 8MB buffered reader (network) or mmap (local), stopping early."""
     selected = []
     n_total = 0
     remaining = set(wanted)
     try:
+        if _is_network_path(mtd_path):
+            for block, _body, attrs in _iter_table_blocks_buffered(mtd_path):
+                name = attrs.get("Name")
+                if name is not None:
+                    n_total += 1
+                    if name in remaining:
+                        selected.append(ET.fromstring(block))
+                        remaining.discard(name)
+                        if not remaining:
+                            break
+            return selected, n_total
+        import mmap
         with open(mtd_path, "rb") as f:
             if os.fstat(f.fileno()).st_size == 0:
                 return [], 0
@@ -1244,6 +1339,8 @@ def _extract_selected_tables_fast(mtd_path, wanted):
                         if name in remaining:
                             selected.append(ET.fromstring(mm[pos:end]))
                             remaining.discard(name)
+                            if not remaining:
+                                break
                     pos = mm.find(b"<Table", max(end, body))
         return selected, n_total
     except Exception:
@@ -1253,27 +1350,33 @@ def _extract_selected_tables_fast(mtd_path, wanted):
 
 
 def _extract_all_tables_iter(mtd_path, include_unpopulated, wanted=None, stats=None):
-    """Stream <Table> elements via iterparse, yielding/collecting only needed tables."""
-    for _ev, el in ET.iterparse(mtd_path, events=("end",)):
-        if el.tag == "Table":
-            name = el.get("Name")
-            if name is not None:
-                if stats is not None:
-                    stats["total"] += 1
-                keep = (name in wanted) if wanted is not None else (include_unpopulated or table_has_data(el))
-                if keep:
+    """Stream <Table> elements via 8MB-buffered iterparse, yielding/collecting only needed tables."""
+    remaining = set(wanted) if wanted is not None else None
+    with open(mtd_path, "rb", buffering=_IO_BUF_SIZE) as f:
+        for _ev, el in ET.iterparse(f, events=("end",)):
+            if el.tag == "Table":
+                name = el.get("Name")
+                if name is not None:
                     if stats is not None:
-                        stats["written"] += 1
-                    yield el
+                        stats["total"] += 1
+                    keep = (name in remaining) if remaining is not None else (include_unpopulated or table_has_data(el))
+                    if keep:
+                        if stats is not None:
+                            stats["written"] += 1
+                        yield el
+                        if remaining is not None:
+                            remaining.discard(name)
+                            if not remaining:
+                                break
+                    else:
+                        el.clear()
                 else:
                     el.clear()
-            else:
+            elif el.tag not in ("Axes", "Axis", "SubAxes", "Elements", "Element", "SubElements",
+                                "Style", "CellItems", "CellItem", "CellValues", "Layer", "row",
+                                "Annotations", "Annotation", "Properties", "property", "Filters",
+                                "Statistics", "Tables"):
                 el.clear()
-        elif el.tag not in ("Axes", "Axis", "SubAxes", "Elements", "Element", "SubElements",
-                            "Style", "CellItems", "CellItem", "CellValues", "Layer", "row",
-                            "Annotations", "Annotation", "Properties", "property", "Filters",
-                            "Statistics", "Tables"):
-            el.clear()
 
 
 # --------------------------------------------------------------------------
