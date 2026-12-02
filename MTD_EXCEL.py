@@ -104,6 +104,7 @@ ILLEGAL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 NUM_RE = re.compile(r"^-?\d+(\.\d+)?$")
 PCT_RE = re.compile(r"^-?\d+(\.\d+)?%$")
 ROW_RC_RE = re.compile(r"[Rr](\d+):(\d+)")
+BR_RE = re.compile(r"<\s*br\s*[/\\]?\s*>", re.I)
 _NUM_FMTS = {0: "0", 1: "0.0", 2: "0.00", 3: "0.000", 4: "0.0000"}
 _PCT_FMTS = {0: "0%", 1: "0.0%", 2: "0.00%", 3: "0.000%"}
 _COL_ATTRS = tuple(f"c{i}" for i in range(1, 2001))
@@ -158,6 +159,8 @@ def th(height):
 # --------------------------------------------------------------------------
 def clean(value):
     if isinstance(value, str):
+        if "<" in value:
+            value = BR_RE.sub("\n", value)
         return ILLEGAL_RE.sub("", value)
     return value
 
