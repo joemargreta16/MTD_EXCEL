@@ -891,6 +891,7 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                 is_pct_row = "percent" in itype_low
                 is_mean_row = (e.get("type") == "Mean") or ("mean" in itype_low)
                 prev_v = None
+                prev_nfmt = None
                 prev_cj = None
                 prev_grp = None
                 tot_v = None
@@ -908,6 +909,7 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                     cur_grp = col_groups[cj]
                     if cur_grp != prev_grp:
                         prev_v = None
+                        prev_nfmt = None
                         prev_cj = None
                         prev_grp = cur_grp
                     raw = vals[k] if vals is not None and k < len(vals) else None
@@ -916,16 +918,16 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                     col_inc = col_sig_included[cj]
                     if sig_test and col_inc and not is_base and not row_sig_excluded and isinstance(v, (int, float)):
                         if sig_type == "diff":
-                            if prev_v is not None:
+                            if isinstance(prev_v, (int, float)):
                                 diff = v - prev_v
                                 eff_thresh = (threshold_val / 100.0) if (convert_numbers and nfmt and nfmt.endswith("%")) else threshold_val
                                 if abs(diff) >= eff_thresh:
                                     sig_dir = 1 if diff > 0 else -1
                         elif sig_type in ("z_prev", "z_total"):
-                            ref_pair = (prev_v, nfmt, prev_cj) if sig_type == "z_prev" else (
+                            ref_pair = (prev_v, prev_nfmt, prev_cj) if sig_type == "z_prev" else (
                                 (tot_v[0], tot_v[1], tot_cj) if (tot_v is not None and cj != tot_cj) else None
                             )
-                            if ref_pair is not None and ref_pair[0] is not None:
+                            if ref_pair is not None and isinstance(ref_pair[0], (int, float)):
                                 ref_val, ref_nfmt, ref_cj = ref_pair
                                 n1 = col_bases[ref_cj] if ref_cj is not None else None
                                 n2 = col_bases[cj]
@@ -956,7 +958,7 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                                             z = (p2 - p1) / se if se > 0 else 0.0
                                         if abs(z) >= z_crit:
                                             sig_dir = 1 if z > 0 else -1
-                        elif sig_type == "t_prev" and is_mean_row and prev_v is not None and prev_cj is not None:
+                        elif sig_type == "t_prev" and is_mean_row and isinstance(prev_v, (int, float)) and prev_cj is not None:
                             n1, n2 = col_bases[prev_cj], col_bases[cj]
                             se_sq = None
                             if se_item_idx is not None and row_cells[prev_cj] and vals:
@@ -995,8 +997,14 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                     else:
                         put(ws, rr, data_col0 + cj, v, final_fmt)
                     if col_inc:
-                        prev_v = v
-                        prev_cj = cj
+                        if isinstance(v, (int, float)):
+                            prev_v = v
+                            prev_nfmt = nfmt
+                            prev_cj = cj
+                        else:
+                            prev_v = None
+                            prev_nfmt = None
+                            prev_cj = None
 
                 if is_base and k >= 1:
                     merge(ws, rr, data_col0, rr, last_col, None,
