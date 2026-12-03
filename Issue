@@ -1,4 +1,23 @@
+Error:
+Point-to-point diff
 Reading C:/Users/GretaJ/OneDrive - Kantar/Documents/Runs/PYTHON/MTD_EXCEL/Material_Demo/WAD26BC_RFS_202643.mtd
-Found 3137 table(s); 3 selected
+Found 3 table(s); 3 selected
   T1: columns - data layout = all elements (hidden included) (92 column(s) stored)
-ERROR WAD26BC_RFS_202643.mtd: cannot access local variable 'side_axes' where it is not associated with a value
+  T1: rows - data layout = elements with cell values (2574 row(s) stored)
+ERROR WAD26BC_RFS_202643.mtd: unsupported operand type(s) for -: 'int' and 'str'
+
+z-test vs previous
+Reading C:/Users/GretaJ/OneDrive - Kantar/Documents/Runs/PYTHON/MTD_EXCEL/Material_Demo/WAD26BC_RFS_202643.mtd
+Found 3 table(s); 3 selected
+  T1: columns - data layout = all elements (hidden included) (92 column(s) stored)
+  T1: rows - data layout = elements with cell values (2574 row(s) stored)
+ERROR WAD26BC_RFS_202643.mtd: could not convert string to float: '*'
+
+
+Setting for both:
+exclude row:
+Unweighted Base, Weighted Base, Effective Base
+
+include col:
+Mar 2022,Apr 2022,May 2022,Jun 2022,Jul 2022,Aug 2022,Sep 2022,Oct 2022,Nov 2022,Dec 2022,Jan 2023,Feb 2023,Mar 2023,Apr 2023,May 2023,Jun 2023,Jul 2023,Aug 2023,Sep 2023,Oct 2023,Nov 2023,Dec 2023,Jan 2024,Feb 2024,Mar 2024,Apr 2024,May 2024,Jun 2024,Jul 2024,Aug 2024,Sep 2024,Oct 2024,Nov 2024,Dec 2024,Jan 2025,Feb 2025,Mar 2025,Apr 2025,May 2025,Jun 2025,Jul 2025,Aug 2025,Sep 2025,Oct 2025,Nov 2025,Dec 2025,Jan 2026,Feb 2026,Mar 2026,Apr 2026,May 2026,Jun 2026,Jul 2026,Aug 2026,Sep 2026,Oct 2026,Q3 2026,Q4 2026,FY 2025,FY 2026,YTD 2025,YTD 2026,
+
