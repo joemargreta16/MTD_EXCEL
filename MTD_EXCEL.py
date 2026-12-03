@@ -19,6 +19,7 @@ Requirements: Python 3.8+, xlsxwriter   (pip install xlsxwriter)
 import getpass
 import os
 import queue
+import math
 import re
 import shutil
 import sys
@@ -69,6 +70,14 @@ SIDE_MODES = {
     "Indent (1 col)": "indent",
     "Split (Auto up to 5)": "split_auto",
 }
+
+SIG_TYPES = {
+    "Point-to-Point Diff": "diff",
+    "Z-Test vs. Previous": "z_prev",
+    "Z-Test vs. Total": "z_total",
+    "T-Test vs. Previous (Means)": "t_prev",
+}
+Z_CRIT = {"90%": 1.64485, "95%": 1.95996, "99%": 2.57583}
 
 SIG_PALETTES = {
     "Emerald & Crimson":   ("#2E7D32", "#C62828"),
@@ -656,6 +665,7 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                 sig_inc_color="#2E7D32", sig_dec_color="#C62828",
                 sig_exclude="Unweighted Base, Weighted Base, Effective Base",
                 sig_include_cols="",
+                sig_type="diff",
                 side_mode="join"):
     T = THEME
     hide = True
@@ -783,10 +793,44 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
             threshold_val = float(sig_threshold.replace("%", ""))
         except ValueError:
             threshold_val = 0.0
+    z_crit = Z_CRIT.get(sig_threshold, 1.95996)
     if isinstance(sig_exclude, str):
         excluded_terms = tuple(x.strip().lower() for x in re.split(r"[,;]", sig_exclude) if x.strip())
     else:
         excluded_terms = tuple(str(x).strip().lower() for x in (sig_exclude or ()) if str(x).strip())
+
+    # Pre-collect per-column base sizes and StdDev/StdErr indices for statistical sig tests
+    col_bases = [None] * len(vis_cols)
+    if sig_test and sig_type in ("z_prev", "z_total", "t_prev"):
+        base_priority = ("Base", "UnweightedBase", "EffectiveBase")
+        best_rank = len(base_priority) + 1
+        b_idx = 0
+        for ax in side_axes:
+            for e in ax["elements"]:
+                b_idx += 1
+                kr = row_keys[b_idx - 1]
+                if kr is None:
+                    continue
+                et = e.get("type", "")
+                rank = base_priority.index(et) if et in base_priority else (
+                    0 if "base" in (e.get("label") or "").lower() else best_rank + 1
+                )
+                if rank < best_rank:
+                    cand = []
+                    for dj, _, _ in vis_cols:
+                        bv = layer.get((kr, dj))
+                        bnum = convert_value(bv[0], True)[0] if (bv and bv[0]) else None
+                        cand.append(float(bnum) if isinstance(bnum, (int, float)) and bnum > 0 else None)
+                    if any(x is not None for x in cand):
+                        col_bases = cand
+                        best_rank = rank
+                        if best_rank == 0:
+                            break
+            if best_rank == 0:
+                break
+
+    sd_item_idx = next((idx_i for idx_i, it in enumerate(item_types) if "stddev" in it.lower()), None)
+    se_item_idx = next((idx_i for idx_i, it in enumerate(item_types) if "stderr" in it.lower()), None)
 
     fmt_cache = {}
     for ax in side_axes:
@@ -843,25 +887,94 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
             for k in range(n_items):
                 rr = r + k
                 srow(rr, th(15.75))
-                is_pct_row = k < len(item_types) and "percent" in item_types[k].lower()
+                itype_low = item_types[k].lower() if k < len(item_types) else ""
+                is_pct_row = "percent" in itype_low
+                is_mean_row = (e.get("type") == "Mean") or ("mean" in itype_low)
                 prev_v = None
+                prev_nfmt = None
+                prev_cj = None
                 prev_grp = None
+                tot_v = None
+                tot_cj = None
+                if sig_test and sig_type == "z_total" and row_cells:
+                    t_vals = row_cells[0]
+                    t_raw = t_vals[k] if t_vals is not None and k < len(t_vals) else None
+                    tv, tnfmt = convert_value(t_raw, convert_numbers)
+                    if isinstance(tv, (int, float)):
+                        tot_v = (tv, tnfmt)
+                        tot_cj = 0
                 row_border = border if k == 0 else "mtd"
                 rr0 = rr - 1
                 for cj, vals in enumerate(row_cells):
                     cur_grp = col_groups[cj]
                     if cur_grp != prev_grp:
                         prev_v = None
+                        prev_nfmt = None
+                        prev_cj = None
                         prev_grp = cur_grp
                     raw = vals[k] if vals is not None and k < len(vals) else None
                     v, nfmt = convert_value(raw, convert_numbers)
                     sig_dir = 0
                     col_inc = col_sig_included[cj]
-                    if sig_test and col_inc and not is_base and not row_sig_excluded and isinstance(v, (int, float)) and prev_v is not None and isinstance(prev_v, (int, float)):
-                        diff = v - prev_v
-                        eff_thresh = (threshold_val / 100.0) if (convert_numbers and nfmt and nfmt.endswith("%")) else threshold_val
-                        if abs(diff) >= eff_thresh:
-                            sig_dir = 1 if diff > 0 else -1
+                    if sig_test and col_inc and not is_base and not row_sig_excluded and isinstance(v, (int, float)):
+                        if sig_type == "diff":
+                            if isinstance(prev_v, (int, float)):
+                                diff = v - prev_v
+                                eff_thresh = (threshold_val / 100.0) if (convert_numbers and nfmt and nfmt.endswith("%")) else threshold_val
+                                if abs(diff) >= eff_thresh:
+                                    sig_dir = 1 if diff > 0 else -1
+                        elif sig_type in ("z_prev", "z_total"):
+                            ref_pair = (prev_v, prev_nfmt, prev_cj) if sig_type == "z_prev" else (
+                                (tot_v[0], tot_v[1], tot_cj) if (tot_v is not None and cj != tot_cj) else None
+                            )
+                            if ref_pair is not None and isinstance(ref_pair[0], (int, float)):
+                                ref_val, ref_nfmt, ref_cj = ref_pair
+                                n1 = col_bases[ref_cj] if ref_cj is not None else None
+                                n2 = col_bases[cj]
+                                if n1 and n2 and n1 > 0 and n2 > 0:
+                                    def _to_prop(val, nf, n_base):
+                                        if nf and nf.endswith("%"):
+                                            p_val = float(val)
+                                        elif is_pct_row:
+                                            p_val = float(val) / 100.0
+                                        elif 0 <= val <= n_base:
+                                            p_val = float(val) / n_base
+                                        else:
+                                            return None
+                                        return p_val if 0.0 <= p_val <= 1.0 else None
+                                    p1 = _to_prop(ref_val, ref_nfmt, n1)
+                                    p2 = _to_prop(v, nfmt, n2)
+                                    if p1 is not None and p2 is not None:
+                                        if sig_type == "z_total" and n1 > n2:
+                                            n_rest = n1 - n2
+                                            p_rest = (p1 * n1 - p2 * n2) / n_rest
+                                            p_rest = max(0.0, min(1.0, p_rest))
+                                            p_pool = (p2 * n2 + p_rest * n_rest) / (n2 + n_rest)
+                                            se = math.sqrt(max(0.0, p_pool * (1.0 - p_pool) * (1.0 / n2 + 1.0 / n_rest)))
+                                            z = (p2 - p_rest) / se if se > 0 else 0.0
+                                        else:
+                                            p_pool = (p1 * n1 + p2 * n2) / (n1 + n2)
+                                            se = math.sqrt(max(0.0, p_pool * (1.0 - p_pool) * (1.0 / n1 + 1.0 / n2)))
+                                            z = (p2 - p1) / se if se > 0 else 0.0
+                                        if abs(z) >= z_crit:
+                                            sig_dir = 1 if z > 0 else -1
+                        elif sig_type == "t_prev" and is_mean_row and isinstance(prev_v, (int, float)) and prev_cj is not None:
+                            n1, n2 = col_bases[prev_cj], col_bases[cj]
+                            se_sq = None
+                            if se_item_idx is not None and row_cells[prev_cj] and vals:
+                                se1 = convert_value(row_cells[prev_cj][se_item_idx], True)[0]
+                                se2 = convert_value(vals[se_item_idx], True)[0]
+                                if isinstance(se1, (int, float)) and isinstance(se2, (int, float)):
+                                    se_sq = se1 * se1 + se2 * se2
+                            elif sd_item_idx is not None and n1 and n2 and row_cells[prev_cj] and vals:
+                                sd1 = convert_value(row_cells[prev_cj][sd_item_idx], True)[0]
+                                sd2 = convert_value(vals[sd_item_idx], True)[0]
+                                if isinstance(sd1, (int, float)) and isinstance(sd2, (int, float)):
+                                    se_sq = (sd1 * sd1) / n1 + (sd2 * sd2) / n2
+                            if se_sq and se_sq > 0:
+                                t_stat = (v - prev_v) / math.sqrt(se_sq)
+                                if abs(t_stat) >= z_crit:
+                                    sig_dir = 1 if t_stat > 0 else -1
                     c_bold = True if sig_dir else (is_base or s_bold or cj == 0)
                     fkey = (c_bold, sig_dir, nfmt, bg, fcolor, s_italic, row_border)
                     final_fmt = fmt_cache.get(fkey)
@@ -884,7 +997,14 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                     else:
                         put(ws, rr, data_col0 + cj, v, final_fmt)
                     if col_inc:
-                        prev_v = v
+                        if isinstance(v, (int, float)):
+                            prev_v = v
+                            prev_nfmt = nfmt
+                            prev_cj = cj
+                        else:
+                            prev_v = None
+                            prev_nfmt = None
+                            prev_cj = None
 
                 if is_base and k >= 1:
                     merge(ws, rr, data_col0, rr, last_col, None,
@@ -926,6 +1046,7 @@ def build_main_sheets(wb, mtd_path, tables, infos, wave, convert_numbers, log, p
                       sig_inc_color="#2E7D32", sig_dec_color="#C62828",
                       sig_exclude="Unweighted Base, Weighted Base, Effective Base",
                       sig_include_cols="",
+                      sig_type="diff",
                       side_mode="join", cancel_event=None):
     T = THEME
     used = {"toc", "all_tables"}
@@ -952,8 +1073,10 @@ def build_main_sheets(wb, mtd_path, tables, infos, wave, convert_numbers, log, p
         toc.set_column(col, col, w)
 
     if sig_test:
-        put(toc, 1, 3, "Sig Test Legend", fm(size=12, bold=True, align="left"))
-        put(toc, 2, 3, f"Threshold: {sig_threshold}", fm(size=11, align="left"))
+        sig_type_label = next((k for k, v in SIG_TYPES.items() if v == sig_type), sig_type)
+        put(toc, 1, 3, f"Sig Test Legend ({sig_type_label})", fm(size=12, bold=True, align="left"))
+        lvl_lbl = "Confidence" if sig_type != "diff" else "Threshold"
+        put(toc, 2, 3, f"{lvl_lbl}: {sig_threshold}", fm(size=11, align="left"))
         put(toc, 3, 3, "Increase (+)", fm(size=11, bold=True, color=_contrast_text(sig_inc_color),
                                           bg=sig_inc_color, border="mtd", align="center"))
         put(toc, 3, 4, "Decrease (-)", fm(size=11, bold=True, color=_contrast_text(sig_dec_color),
@@ -1012,6 +1135,7 @@ def build_main_sheets(wb, mtd_path, tables, infos, wave, convert_numbers, log, p
                                     sig_dec_color=sig_dec_color,
                                     sig_exclude=sig_exclude,
                                     sig_include_cols=sig_include_cols,
+                                    sig_type=sig_type,
                                     side_mode=side_mode)
         sc = info.get("side_cols", 1)
         if sc > max_side_cols:
@@ -1393,6 +1517,7 @@ def convert_mtd_to_excel(mtd_path, xlsx_path, wave="AdHoc", include_unpopulated=
                          sig_inc_color="#2E7D32", sig_dec_color="#C62828",
                          sig_exclude="Unweighted Base, Weighted Base, Effective Base",
                          sig_include_cols="",
+                         sig_type="diff",
                          side_mode="join", cancel_event=None,
                          log=print, progress=None):
     global _WB, _FMT
@@ -1460,7 +1585,7 @@ def convert_mtd_to_excel(mtd_path, xlsx_path, wave="AdHoc", include_unpopulated=
                                  map_mode=map_mode, sig_test=sig_test, sig_threshold=sig_threshold,
                                  sig_inc_color=sig_inc_color, sig_dec_color=sig_dec_color,
                                  sig_exclude=sig_exclude, sig_include_cols=sig_include_cols,
-                                 side_mode=side_mode,
+                                 sig_type=sig_type, side_mode=side_mode,
                                  cancel_event=cancel_event)
         if stream_stats is not None:
             if stream_stats["written"] == 0:
@@ -1695,6 +1820,7 @@ def run_gui():
     collapse_var = tk.BooleanVar(value=False)
     
     sig_test_var = tk.BooleanVar(value=False)
+    sig_type_var = tk.StringVar(value="Point-to-Point Diff")
     sig_threshold_var = tk.StringVar(value="5%")
     sig_palette_var = tk.StringVar(value="Emerald & Crimson")
     sig_inc_var = tk.StringVar(value="#2E7D32")
@@ -1714,12 +1840,29 @@ def run_gui():
 
     sig_frame = ttk.Frame(opt)
     sig_frame.pack(fill="x", pady=(6, 0))
-    ttk.Checkbutton(sig_frame, text="Enable Sig Test (Trend Highlighting)", variable=sig_test_var).pack(side="left")
+    ttk.Checkbutton(sig_frame, text="Enable Sig Test", variable=sig_test_var).pack(side="left")
+
+    sig_type_combo = ttk.Combobox(sig_frame, textvariable=sig_type_var,
+                                  values=list(SIG_TYPES.keys()),
+                                  state="disabled", width=23)
+    sig_type_combo.pack(side="left", padx=(8, 6))
 
     threshold_combo = ttk.Combobox(sig_frame, textvariable=sig_threshold_var,
-                                   values=["Any", "5%", "10%", "90%", "95%"],
+                                   values=["Any", "5%", "10%"],
                                    state="disabled", width=5)
-    threshold_combo.pack(side="left", padx=10)
+    threshold_combo.pack(side="left")
+
+    def on_sig_type_change(*_):
+        if SIG_TYPES.get(sig_type_var.get()) == "diff":
+            threshold_combo.configure(values=["Any", "5%", "10%"])
+            if sig_threshold_var.get() not in ("Any", "5%", "10%"):
+                sig_threshold_var.set("5%")
+        else:
+            threshold_combo.configure(values=["90%", "95%", "99%"])
+            if sig_threshold_var.get() not in ("90%", "95%", "99%"):
+                sig_threshold_var.set("95%")
+
+    sig_type_combo.bind("<<ComboboxSelected>>", on_sig_type_change)
 
     sig_colors_frame = ttk.Frame(opt)
 
@@ -1772,7 +1915,9 @@ def run_gui():
 
     def toggle_sig_test(*args):
         if sig_test_var.get():
+            sig_type_combo.configure(state="readonly")
             threshold_combo.configure(state="readonly")
+            on_sig_type_change()
             sig_colors_frame.pack(fill="x", pady=(4, 0))
             sig_exclude_frame.pack(fill="x", pady=(4, 0))
             sig_include_frame.pack(fill="x", pady=(4, 0))
@@ -1780,6 +1925,7 @@ def run_gui():
             opt_canvas.configure(scrollregion=opt_canvas.bbox("all"))
             opt_canvas.yview_moveto(1.0)
         else:
+            sig_type_combo.configure(state="disabled")
             threshold_combo.configure(state="disabled")
             sig_colors_frame.pack_forget()
             sig_exclude_frame.pack_forget()
@@ -2162,6 +2308,7 @@ def run_gui():
                   sig_dec_color=sig_dec_var.get(),
                   sig_exclude=sig_exclude_var.get(),
                   sig_include_cols=sig_include_cols_var.get(),
+                  sig_type=SIG_TYPES.get(sig_type_var.get(), "diff"),
                   side_mode=SIDE_MODES.get(side_mode_var.get(), "join"))
         selections = {p: state["sel"].get(p) for p in files}
         iids = dict(state["items"])
@@ -2246,7 +2393,13 @@ if __name__ == "__main__":
             spec = argv[i + 1]
             args = [a for a in args if a != spec]
             table_names = parse_table_spec(spec)
-    sig_threshold_cli = "5%"
+    sig_type_cli = "diff"
+    if "--sig-type" in argv:
+        i = argv.index("--sig-type")
+        if i + 1 < len(argv):
+            sig_type_cli = argv[i + 1]
+            args = [a for a in args if a != sig_type_cli]
+    sig_threshold_cli = "95%" if sig_type_cli != "diff" else "5%"
     if "--sig-threshold" in argv:
         i = argv.index("--sig-threshold")
         if i + 1 < len(argv):
@@ -2271,6 +2424,7 @@ if __name__ == "__main__":
                              group_rows="--no-groups" not in flags,
                              collapse_groups="--collapse-groups" in flags,
                              sig_test="--sig-test" in flags,
-                             sig_threshold=sig_threshold_cli)
+                             sig_threshold=sig_threshold_cli,
+                             sig_type=sig_type_cli)
     else:
         run_gui()
