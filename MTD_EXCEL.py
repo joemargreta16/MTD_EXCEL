@@ -74,12 +74,14 @@ SIDE_MODES = {
 SIG_TYPES = {
     "Point-to-Point Diff": "diff",
     "Z-Test vs. Previous": "z_prev",
+    "Dual Z-Test (90% + 95%)": "z_dual",
     "Z-Test vs. Total": "z_total",
     "T-Test vs. Previous (Means)": "t_prev",
 }
 Z_CRIT = {"90%": 1.64485, "95%": 1.95996, "99%": 2.57583}
 
 SIG_PALETTES = {
+    "Teal & Crimson":      ("#0097A7", "#D32F2F"),
     "Emerald & Crimson":   ("#2E7D32", "#C62828"),
     "Forest & Coral Red":  ("#1E8449", "#E74C3C"),
     "Teal & Burnt Orange": ("#00796B", "#D84315"),
@@ -635,6 +637,20 @@ def _luminance(hex_color):
     return (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
 
 
+def _tint_hex(hex_color, white_ratio=0.78):
+    h = (hex_color or "").lstrip("#")
+    if len(h) != 6:
+        return "#E0E0E0"
+    try:
+        r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    except ValueError:
+        return "#E0E0E0"
+    r = int(r + (255 - r) * white_ratio)
+    g = int(g + (255 - g) * white_ratio)
+    b = int(b + (255 - b) * white_ratio)
+    return f"#{r:02X}{g:02X}{b:02X}"
+
+
 def _contrast_text(bg_hex, prefer=None):
     if not bg_hex:
         return prefer or BLACK
@@ -801,8 +817,8 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
 
     # Pre-collect per-column base sizes and StdDev/StdErr indices for statistical sig tests
     col_bases = [None] * len(vis_cols)
-    if sig_test and sig_type in ("z_prev", "z_total", "t_prev"):
-        base_priority = ("Base", "UnweightedBase", "EffectiveBase")
+    if sig_test and sig_type in ("z_prev", "z_dual", "z_total", "t_prev"):
+        base_priority = ("UnweightedBase", "Base", "EffectiveBase") if sig_type == "z_dual" else ("Base", "UnweightedBase", "EffectiveBase")
         best_rank = len(base_priority) + 1
         b_idx = 0
         for ax in side_axes:
@@ -923,15 +939,17 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                                 eff_thresh = (threshold_val / 100.0) if (convert_numbers and nfmt and nfmt.endswith("%")) else threshold_val
                                 if abs(diff) >= eff_thresh:
                                     sig_dir = 1 if diff > 0 else -1
-                        elif sig_type in ("z_prev", "z_total"):
-                            ref_pair = (prev_v, prev_nfmt, prev_cj) if sig_type == "z_prev" else (
+                        elif sig_type in ("z_prev", "z_dual", "z_total"):
+                            if sig_type == "z_dual" and col_bases[cj] is not None and col_bases[cj] < 30:
+                                sig_dir = 99
+                            ref_pair = (prev_v, prev_nfmt, prev_cj) if sig_type in ("z_prev", "z_dual") else (
                                 (tot_v[0], tot_v[1], tot_cj) if (tot_v is not None and cj != tot_cj) else None
                             )
-                            if ref_pair is not None and isinstance(ref_pair[0], (int, float)):
+                            if sig_dir != 99 and ref_pair is not None and isinstance(ref_pair[0], (int, float)):
                                 ref_val, ref_nfmt, ref_cj = ref_pair
                                 n1 = col_bases[ref_cj] if ref_cj is not None else None
                                 n2 = col_bases[cj]
-                                if n1 and n2 and n1 > 0 and n2 > 0:
+                                if n1 and n2 and n1 > 0 and n2 > 0 and (sig_type != "z_dual" or (n1 >= 30 and n2 >= 30)):
                                     def _to_prop(val, nf, n_base):
                                         if nf and nf.endswith("%"):
                                             p_val = float(val)
@@ -956,7 +974,12 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                                             p_pool = (p1 * n1 + p2 * n2) / (n1 + n2)
                                             se = math.sqrt(max(0.0, p_pool * (1.0 - p_pool) * (1.0 / n1 + 1.0 / n2)))
                                             z = (p2 - p1) / se if se > 0 else 0.0
-                                        if abs(z) >= z_crit:
+                                        if sig_type == "z_dual":
+                                            if abs(z) >= Z_CRIT["95%"]:
+                                                sig_dir = 2 if z > 0 else -2
+                                            elif abs(z) >= Z_CRIT["90%"]:
+                                                sig_dir = 1 if z > 0 else -1
+                                        elif abs(z) >= z_crit:
                                             sig_dir = 1 if z > 0 else -1
                         elif sig_type == "t_prev" and is_mean_row and isinstance(prev_v, (int, float)) and prev_cj is not None:
                             n1, n2 = col_bases[prev_cj], col_bases[cj]
@@ -975,16 +998,25 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                                 t_stat = (v - prev_v) / math.sqrt(se_sq)
                                 if abs(t_stat) >= z_crit:
                                     sig_dir = 1 if t_stat > 0 else -1
-                    c_bold = True if sig_dir else (is_base or s_bold or cj == 0)
+                    c_bold = True if sig_dir in (1, -1, 2, -2) else (is_base or s_bold or cj == 0)
                     fkey = (c_bold, sig_dir, nfmt, bg, fcolor, s_italic, row_border)
                     final_fmt = fmt_cache.get(fkey)
                     if final_fmt is None:
-                        if sig_dir == 1:
+                        if sig_dir == 2 or (sig_dir == 1 and sig_type != "z_dual"):
                             c_bg = sig_inc_color
                             c_col = _contrast_text(c_bg)
-                        elif sig_dir == -1:
+                        elif sig_dir == -2 or (sig_dir == -1 and sig_type != "z_dual"):
                             c_bg = sig_dec_color
                             c_col = _contrast_text(c_bg)
+                        elif sig_dir == 1 and sig_type == "z_dual":
+                            c_bg = _tint_hex(sig_inc_color, 0.78)
+                            c_col = _contrast_text(c_bg)
+                        elif sig_dir == -1 and sig_type == "z_dual":
+                            c_bg = _tint_hex(sig_dec_color, 0.78)
+                            c_col = _contrast_text(c_bg)
+                        elif sig_dir == 99:
+                            c_bg = "#D9D9D9"
+                            c_col = fcolor
                         else:
                             c_col, c_bg = fcolor, bg
                         final_fmt = fmt_cache[fkey] = tfm(
@@ -1077,14 +1109,29 @@ def build_main_sheets(wb, mtd_path, tables, infos, wave, convert_numbers, log, p
         put(toc, 1, 3, f"Sig Test Legend ({sig_type_label})", fm(size=12, bold=True, align="left"))
         lvl_lbl = "Confidence" if sig_type != "diff" else "Threshold"
         put(toc, 2, 3, f"{lvl_lbl}: {sig_threshold}", fm(size=11, align="left"))
-        put(toc, 3, 3, "Increase (+)", fm(size=11, bold=True, color=_contrast_text(sig_inc_color),
-                                          bg=sig_inc_color, border="mtd", align="center"))
-        put(toc, 3, 4, "Decrease (-)", fm(size=11, bold=True, color=_contrast_text(sig_dec_color),
-                                          bg=sig_dec_color, border="mtd", align="center"))
-        if sig_exclude:
-            put(toc, 4, 3, f"Excluded rows: {sig_exclude}", fm(size=10, italic=True, align="left"))
-        if sig_include_cols:
-            put(toc, 5, 3, f"Included cols: {sig_include_cols}", fm(size=10, italic=True, align="left"))
+        if sig_type == "z_dual":
+            inc90 = _tint_hex(sig_inc_color, 0.78)
+            dec90 = _tint_hex(sig_dec_color, 0.78)
+            put(toc, 3, 3, "Higher 95%", fm(size=11, bold=True, color=_contrast_text(sig_inc_color),
+                                            bg=sig_inc_color, border="mtd", align="center"))
+            put(toc, 3, 4, "Lower 95%", fm(size=11, bold=True, color=_contrast_text(sig_dec_color),
+                                           bg=sig_dec_color, border="mtd", align="center"))
+            put(toc, 4, 3, "Higher 90%", fm(size=11, bold=True, color=_contrast_text(inc90),
+                                            bg=inc90, border="mtd", align="center"))
+            put(toc, 4, 4, "Lower 90%", fm(size=11, bold=True, color=_contrast_text(dec90),
+                                           bg=dec90, border="mtd", align="center"))
+            put(toc, 5, 3, "Below Min Base (n<30)", fm(size=10, color=BLACK, bg="#D9D9D9", border="mtd", align="center"))
+            if sig_exclude:
+                put(toc, 6, 3, f"Excluded rows: {sig_exclude}", fm(size=10, italic=True, align="left"))
+        else:
+            put(toc, 3, 3, "Increase (+)", fm(size=11, bold=True, color=_contrast_text(sig_inc_color),
+                                              bg=sig_inc_color, border="mtd", align="center"))
+            put(toc, 3, 4, "Decrease (-)", fm(size=11, bold=True, color=_contrast_text(sig_dec_color),
+                                              bg=sig_dec_color, border="mtd", align="center"))
+            if sig_exclude:
+                put(toc, 4, 3, f"Excluded rows: {sig_exclude}", fm(size=10, italic=True, align="left"))
+            if sig_include_cols:
+                put(toc, 5, 3, f"Included cols: {sig_include_cols}", fm(size=10, italic=True, align="left"))
 
     def set_widths(sheet, s_cols=1):
         sheet.set_column(0, 0, 6)
@@ -1853,12 +1900,16 @@ def run_gui():
     threshold_combo.pack(side="left")
 
     def on_sig_type_change(*_):
-        if SIG_TYPES.get(sig_type_var.get()) == "diff":
-            threshold_combo.configure(values=["Any", "5%", "10%"])
+        st = SIG_TYPES.get(sig_type_var.get())
+        if st == "diff":
+            threshold_combo.configure(values=["Any", "5%", "10%"], width=7)
             if sig_threshold_var.get() not in ("Any", "5%", "10%"):
                 sig_threshold_var.set("5%")
+        elif st == "z_dual":
+            threshold_combo.configure(values=["90%+95%"], width=9)
+            sig_threshold_var.set("90%+95%")
         else:
-            threshold_combo.configure(values=["90%", "95%", "99%"])
+            threshold_combo.configure(values=["90%", "95%", "99%"], width=7)
             if sig_threshold_var.get() not in ("90%", "95%", "99%"):
                 sig_threshold_var.set("95%")
 
@@ -2183,7 +2234,7 @@ def run_gui():
         if path in state["tables"]:
             apply_picker(path)
             return
-        status_var.set(f"Reading tables from {os.path.basename(path)}…")
+        status_var.set(f"Reading tables from {os.path.basename(path)}â€¦")
         pb.configure(mode="indeterminate")
         pb.start(12)
 
@@ -2255,7 +2306,7 @@ def run_gui():
             iid = iids.get(p)
             dst = os.path.splitext(p)[0] + ".xlsx"
             if iid:
-                msgq.put(("row", iid, "Running…"))
+                msgq.put(("row", iid, "Runningâ€¦"))
             try:
                 convert_mtd_to_excel(p, dst, log=lambda m: msgq.put(("log", m)),
                                      progress=None, table_names=selections.get(p),
@@ -2285,13 +2336,13 @@ def run_gui():
     def start():
         files = list(state["items"].keys())
         if not files:
-            messagebox.showwarning(GUI_NAME, "The queue is empty. Use Browse Files… first.")
+            messagebox.showwarning(GUI_NAME, "The queue is empty. Use Browse Filesâ€¦ first.")
             return
         cancel_event.clear()
         convert_btn.configure(state="disabled")
         cancel_btn.configure(state="normal")
         pb["value"] = 0
-        status_var.set(f"Converting {len(files)} file(s)…")
+        status_var.set(f"Converting {len(files)} file(s)â€¦")
         logbox.configure(state="normal")
         logbox.delete("1.0", "end")
         logbox.configure(state="disabled")
@@ -2362,7 +2413,7 @@ def run_gui():
     def stop_batch():
         cancel_event.set()
         cancel_btn.configure(state="disabled")
-        status_var.set("Stopping…")
+        status_var.set("Stoppingâ€¦")
 
     convert_btn.configure(command=start)
     cancel_btn.configure(command=stop_batch)
