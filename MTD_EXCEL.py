@@ -116,6 +116,7 @@ NUM_RE = re.compile(r"^-?\d+(\.\d+)?$")
 PCT_RE = re.compile(r"^-?\d+(\.\d+)?%$")
 ROW_RC_RE = re.compile(r"[Rr](\d+):(\d+)")
 BR_RE = re.compile(r"<\s*br\s*[/\\]?\s*>", re.I)
+_AUTO_AXIS_RE = re.compile(r"^(_?custom|b\d+)$", re.I)
 _NUM_FMTS = {0: "0", 1: "0.0", 2: "0.00", 3: "0.000", 4: "0.0000"}
 _PCT_FMTS = {0: "0%", 1: "0.0%", 2: "0.00%", 3: "0.000%"}
 _COL_ATTRS = tuple(f"c{i}" for i in range(1, 2001))
@@ -358,8 +359,9 @@ def expand_axis(ax, include_axis_label=False):
     if not ax["elements"]:
         out = nested
     if include_axis_label:
-        ax_lbl = banner_text(ax).strip()
-        if ax_lbl:
+        raw_lbl = (ax.get("label") or "").strip()
+        ax_lbl = raw_lbl if raw_lbl else banner_text(ax).strip()
+        if ax_lbl and not _AUTO_AXIS_RE.match(ax_lbl):
             out = [([ax_lbl] + path, hid, sub_flag, has_cv)
                    for path, hid, sub_flag, has_cv in out]
     return out
@@ -474,9 +476,10 @@ def parse_annotations(node):
 
 
 def banner_text(axis):
-    name = (axis["label"] or axis["mdm"] or axis["name"] or "").strip()
+    lbl = (axis["label"] or "").strip()
+    name = (lbl or axis["mdm"] or axis["name"] or "").strip()
     name = re.sub(r"\.(Coding|Categories)$", "", name)
-    if not name:
+    if not name or (not lbl and _AUTO_AXIS_RE.match(name)) or _AUTO_AXIS_RE.match(lbl):
         return " "
     if axis["elements"] and not axis.get("subaxes") and all(e["type"] == "Base" for e in axis["elements"]):
         return " "
@@ -754,6 +757,29 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
     srow(r0 + 3, th(12.75))
 
     levels = max((len(c[1]) for _, cols in groups for c in cols), default=1)
+    if levels > 1:
+        keep_lvls = []
+        for li in range(levels):
+            has_text = any(
+                (li - (levels - len(c[1])) >= 0) and bool((c[1][li - (levels - len(c[1]))] or "").strip())
+                for _, cols in groups for c in cols
+            )
+            if has_text or li == levels - 1:
+                keep_lvls.append(li)
+        if len(keep_lvls) < levels:
+            keep_set = set(keep_lvls)
+            new_groups = []
+            for text, cols in groups:
+                new_cols = []
+                for key_c, path, hid in cols:
+                    d = len(path)
+                    new_path = [path[i] for i in range(d) if (levels - d + i) in keep_set]
+                    new_cols.append((key_c, new_path or [""], hid))
+                new_groups.append((text, new_cols))
+            groups = new_groups
+            vis_cols = [c for _, cols in groups for c in cols]
+            col_groups = [(ai, tuple(c[1][:-1])) for ai, (_, cols) in enumerate(groups) for c in cols]
+            levels = len(keep_lvls)
     banner_r = r0 + 4
     srow(banner_r, th(15.75))
     f_ban = tfm(7, bold=True, color=T["on_header"], bg=T["header"], border="mtd",
