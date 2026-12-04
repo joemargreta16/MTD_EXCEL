@@ -965,7 +965,9 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                     v, nfmt = convert_value(raw, convert_numbers)
                     sig_dir = 0
                     col_inc = col_sig_included[cj]
-                    if sig_test and col_inc and not is_base and not row_sig_excluded and isinstance(v, (int, float)):
+                    if sig_test and col_inc and sig_type == "z_dual" and col_bases[cj] is not None and col_bases[cj] < 30:
+                        sig_dir = 99
+                    elif sig_test and col_inc and not is_base and not row_sig_excluded and isinstance(v, (int, float)):
                         if sig_type == "diff":
                             if isinstance(prev_v, (int, float)):
                                 diff = v - prev_v
