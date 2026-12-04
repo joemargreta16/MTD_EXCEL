@@ -341,22 +341,27 @@ def parse_axes(table):
     return axes
 
 
-def expand_axis(ax):
+def expand_axis(ax, include_axis_label=False):
     nested = []
     for sub in ax.get("subaxes", []):
-        nested += expand_axis(sub)
+        nested += expand_axis(sub, include_axis_label=True)
     out = []
     for e in ax["elements"]:
         is_sub = e["depth"] > 0
         has_cv = e.get("has_cell_values", True)
         if nested:
-            for path, hid, sub, sub_cv in nested:
+            for path, hid, sub_flag, sub_cv in nested:
                 out.append(([e["label"]] + path, bool(e["hidden_top"] or hid),
-                            bool(is_sub or sub), bool(has_cv and sub_cv)))
+                            bool(is_sub or sub_flag), bool(has_cv and sub_cv)))
         else:
             out.append(([e["label"]], bool(e["hidden_top"]), is_sub, has_cv))
     if not ax["elements"]:
         out = nested
+    if include_axis_label:
+        ax_lbl = banner_text(ax).strip()
+        if ax_lbl:
+            out = [([ax_lbl] + path, hid, sub_flag, has_cv)
+                   for path, hid, sub_flag, has_cv in out]
     return out
 
 
@@ -471,7 +476,9 @@ def parse_annotations(node):
 def banner_text(axis):
     name = (axis["label"] or axis["mdm"] or axis["name"] or "").strip()
     name = re.sub(r"\.(Coding|Categories)$", "", name)
-    if not name or all(e["type"] == "Base" for e in axis["elements"]):
+    if not name:
+        return " "
+    if axis["elements"] and not axis.get("subaxes") and all(e["type"] == "Base" for e in axis["elements"]):
         return " "
     return name
 
