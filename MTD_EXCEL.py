@@ -205,7 +205,7 @@ def link(ws, row, col, sheet, cell, text, fmt):
 
 
 @lru_cache(maxsize=8192)
-def convert_value(raw, convert=True):
+def convert_value(raw, convert=True, strip_pct=False):
     if raw is None or raw == "":
         return None, None
     if not convert:
@@ -221,6 +221,11 @@ def convert_value(raw, convert=True):
             body = s[:-1]
             dot = body.find(".")
             dec = len(body) - dot - 1 if dot != -1 else 0
+            if strip_pct:
+                nf = _NUM_FMTS.get(dec)
+                if nf is None:
+                    nf = _NUM_FMTS[dec] = ("0." + "0" * dec) if dec else "0"
+                return float(body), nf
             nf = _PCT_FMTS.get(dec)
             if nf is None:
                 nf = _PCT_FMTS[dec] = ("0." + "0" * dec + "%") if dec else "0%"
@@ -692,7 +697,8 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                 sig_exclude="Unweighted Base, Weighted Base, Effective Base",
                 sig_include_cols="",
                 sig_type="diff",
-                side_mode="join"):
+                side_mode="join",
+                strip_pct=False):
     T = THEME
     hide = True
 
@@ -880,6 +886,7 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
 
     sd_item_idx = next((idx_i for idx_i, it in enumerate(item_types) if "stddev" in it.lower()), None)
     se_item_idx = next((idx_i for idx_i, it in enumerate(item_types) if "stderr" in it.lower()), None)
+    has_pct_item = any("percent" in it.lower() for it in item_types)
 
     fmt_cache = {}
     for ax in side_axes:
@@ -888,7 +895,9 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
         axis_label = (ax["label"] or ax["mdm"] or ax["name"] or "").strip()
         axis_label = re.sub(r"\.(Coding|Categories)$", "", axis_label)
         a_start = r
-        for e in ax["elements"]:
+        ax_elems = ax["elements"]
+        ax_base_idx = idx
+        for e_pos, e in enumerate(ax_elems):
             idx += 1
             key_r = row_keys[idx - 1]
             is_base = e["type"] == "Base"
@@ -933,24 +942,45 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                           border=border, align="left", valign="vcenter", wrap=True, nf="@",
                           indent=disp_indent))
             row_cells = [layer.get((key_r, dj)) for dj, _, _ in vis_cols]
+            is_mean_elem = (e.get("type") == "Mean") or ("mean" in lbl_low)
+            sib_sd_kr = None
+            sib_se_kr = None
+            if sig_test and is_mean_elem and sd_item_idx is None and se_item_idx is None:
+                for sib_pos in range(e_pos + 1, min(len(ax_elems), e_pos + 6)):
+                    sib = ax_elems[sib_pos]
+                    sib_t = sib.get("type", "")
+                    sib_l = (sib.get("label") or "").lower()
+                    if sib_t == "Mean" or (sib_t not in STAT_TYPES and not any(w in sib_l for w in ("deviation", "error", "stddev", "stderr", "median", "min", "max"))):
+                        break
+                    sib_kr = row_keys[ax_base_idx + sib_pos]
+                    if sib_kr is None:
+                        continue
+                    if sib_sd_kr is None and (sib_t in ("StdDev", "StandardDeviation") or "standard deviation" in sib_l or "stddev" in sib_l or "std dev" in sib_l):
+                        sib_sd_kr = sib_kr
+                    elif sib_se_kr is None and (sib_t in ("StdErr", "StandardError") or "standard error" in sib_l or "stderr" in sib_l or "std err" in sib_l):
+                        sib_se_kr = sib_kr
             for k in range(n_items):
                 rr = r + k
                 srow(rr, th(15.75))
                 itype_low = item_types[k].lower() if k < len(item_types) else ""
                 is_pct_row = "percent" in itype_low
-                is_mean_row = (e.get("type") == "Mean") or ("mean" in itype_low)
+                is_count_row = ("count" in itype_low) or (has_pct_item and not is_pct_row and not is_stat and not is_mean_elem)
+                is_mean_row = is_mean_elem or ("mean" in itype_low)
                 prev_v = None
                 prev_nfmt = None
+                prev_raw = None
                 prev_cj = None
                 prev_grp = None
                 tot_v = None
+                tot_raw = None
                 tot_cj = None
                 if sig_test and sig_type == "z_total" and row_cells:
                     t_vals = row_cells[0]
                     t_raw = t_vals[k] if t_vals is not None and k < len(t_vals) else None
-                    tv, tnfmt = convert_value(t_raw, convert_numbers)
+                    tv, tnfmt = convert_value(t_raw, convert_numbers, strip_pct)
                     if isinstance(tv, (int, float)):
                         tot_v = (tv, tnfmt)
+                        tot_raw = t_raw
                         tot_cj = 0
                 row_border = border if k == 0 else "mtd"
                 rr0 = rr - 1
@@ -959,10 +989,11 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                     if cur_grp != prev_grp:
                         prev_v = None
                         prev_nfmt = None
+                        prev_raw = None
                         prev_cj = None
                         prev_grp = cur_grp
                     raw = vals[k] if vals is not None and k < len(vals) else None
-                    v, nfmt = convert_value(raw, convert_numbers)
+                    v, nfmt = convert_value(raw, convert_numbers, strip_pct)
                     sig_dir = 0
                     col_inc = col_sig_included[cj]
                     if sig_test and col_inc and sig_type == "z_dual" and col_bases[cj] is not None and col_bases[cj] < 30:
@@ -974,29 +1005,72 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                                 eff_thresh = (threshold_val / 100.0) if (convert_numbers and nfmt and nfmt.endswith("%")) else threshold_val
                                 if abs(diff) >= eff_thresh:
                                     sig_dir = 1 if diff > 0 else -1
-                        elif sig_type in ("z_prev", "z_dual", "z_total"):
+                        elif is_mean_row and sig_type in ("z_dual", "z_prev", "t_prev"):
+                            if isinstance(prev_v, (int, float)) and prev_cj is not None:
+                                n1, n2 = col_bases[prev_cj], col_bases[cj]
+                                if sig_type != "z_dual" or (n1 and n2 and n1 >= 30 and n2 >= 30):
+                                    se_sq = None
+                                    if sd_item_idx is not None and n1 and n2 and row_cells[prev_cj] and vals:
+                                        sd1 = convert_value(row_cells[prev_cj][sd_item_idx], True)[0]
+                                        sd2 = convert_value(vals[sd_item_idx], True)[0]
+                                        if isinstance(sd1, (int, float)) and isinstance(sd2, (int, float)):
+                                            se_sq = (sd1 * sd1) / n1 + (sd2 * sd2) / n2
+                                    elif sib_sd_kr is not None and n1 and n2:
+                                        sd1_t = layer.get((sib_sd_kr, vis_cols[prev_cj][0]))
+                                        sd2_t = layer.get((sib_sd_kr, vis_cols[cj][0]))
+                                        sd1_r = sd1_t[k] if (sd1_t and k < len(sd1_t)) else (sd1_t[0] if sd1_t else None)
+                                        sd2_r = sd2_t[k] if (sd2_t and k < len(sd2_t)) else (sd2_t[0] if sd2_t else None)
+                                        sd1 = convert_value(sd1_r, True)[0]
+                                        sd2 = convert_value(sd2_r, True)[0]
+                                        if isinstance(sd1, (int, float)) and isinstance(sd2, (int, float)):
+                                            se_sq = (sd1 * sd1) / n1 + (sd2 * sd2) / n2
+                                    if se_sq is None:
+                                        if se_item_idx is not None and row_cells[prev_cj] and vals:
+                                            se1 = convert_value(row_cells[prev_cj][se_item_idx], True)[0]
+                                            se2 = convert_value(vals[se_item_idx], True)[0]
+                                            if isinstance(se1, (int, float)) and isinstance(se2, (int, float)):
+                                                se_sq = se1 * se1 + se2 * se2
+                                        elif sib_se_kr is not None:
+                                            se1_t = layer.get((sib_se_kr, vis_cols[prev_cj][0]))
+                                            se2_t = layer.get((sib_se_kr, vis_cols[cj][0]))
+                                            se1_r = se1_t[k] if (se1_t and k < len(se1_t)) else (se1_t[0] if se1_t else None)
+                                            se2_r = se2_t[k] if (se2_t and k < len(se2_t)) else (se2_t[0] if se2_t else None)
+                                            se1 = convert_value(se1_r, True)[0]
+                                            se2 = convert_value(se2_r, True)[0]
+                                            if isinstance(se1, (int, float)) and isinstance(se2, (int, float)):
+                                                se_sq = se1 * se1 + se2 * se2
+                                    if se_sq and se_sq > 0:
+                                        t_stat = (v - prev_v) / math.sqrt(se_sq)
+                                        if sig_type == "z_dual":
+                                            if abs(t_stat) >= Z_CRIT["95%"]:
+                                                sig_dir = 2 if t_stat > 0 else -2
+                                            elif abs(t_stat) >= Z_CRIT["90%"]:
+                                                sig_dir = 1 if t_stat > 0 else -1
+                                        elif abs(t_stat) >= z_crit:
+                                            sig_dir = 1 if t_stat > 0 else -1
+                        elif sig_type in ("z_prev", "z_dual", "z_total") and not is_stat and not is_count_row:
                             if sig_type == "z_dual" and col_bases[cj] is not None and col_bases[cj] < 30:
                                 sig_dir = 99
-                            ref_pair = (prev_v, prev_nfmt, prev_cj) if sig_type in ("z_prev", "z_dual") else (
-                                (tot_v[0], tot_v[1], tot_cj) if (tot_v is not None and cj != tot_cj) else None
+                            ref_pair = (prev_v, prev_nfmt, prev_raw, prev_cj) if sig_type in ("z_prev", "z_dual") else (
+                                (tot_v[0], tot_v[1], tot_raw, tot_cj) if (tot_v is not None and cj != tot_cj) else None
                             )
                             if sig_dir != 99 and ref_pair is not None and isinstance(ref_pair[0], (int, float)):
-                                ref_val, ref_nfmt, ref_cj = ref_pair
+                                ref_val, ref_nfmt, ref_raw, ref_cj = ref_pair
                                 n1 = col_bases[ref_cj] if ref_cj is not None else None
                                 n2 = col_bases[cj]
                                 if n1 and n2 and n1 > 0 and n2 > 0 and (sig_type != "z_dual" or (n1 >= 30 and n2 >= 30)):
-                                    def _to_prop(val, nf, n_base):
+                                    def _to_prop(val, nf, raw_s, n_base):
                                         if nf and nf.endswith("%"):
                                             p_val = float(val)
-                                        elif is_pct_row:
+                                        elif is_pct_row or (strip_pct and isinstance(raw_s, str) and raw_s.rstrip().endswith("%")):
                                             p_val = float(val) / 100.0
                                         elif 0 <= val <= n_base:
                                             p_val = float(val) / n_base
                                         else:
                                             return None
                                         return p_val if 0.0 <= p_val <= 1.0 else None
-                                    p1 = _to_prop(ref_val, ref_nfmt, n1)
-                                    p2 = _to_prop(v, nfmt, n2)
+                                    p1 = _to_prop(ref_val, ref_nfmt, ref_raw, n1)
+                                    p2 = _to_prop(v, nfmt, raw, n2)
                                     if p1 is not None and p2 is not None:
                                         if sig_type == "z_total" and n1 > n2:
                                             n_rest = n1 - n2
@@ -1016,23 +1090,6 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                                                 sig_dir = 1 if z > 0 else -1
                                         elif abs(z) >= z_crit:
                                             sig_dir = 1 if z > 0 else -1
-                        elif sig_type == "t_prev" and is_mean_row and isinstance(prev_v, (int, float)) and prev_cj is not None:
-                            n1, n2 = col_bases[prev_cj], col_bases[cj]
-                            se_sq = None
-                            if se_item_idx is not None and row_cells[prev_cj] and vals:
-                                se1 = convert_value(row_cells[prev_cj][se_item_idx], True)[0]
-                                se2 = convert_value(vals[se_item_idx], True)[0]
-                                if isinstance(se1, (int, float)) and isinstance(se2, (int, float)):
-                                    se_sq = se1 * se1 + se2 * se2
-                            elif sd_item_idx is not None and n1 and n2 and row_cells[prev_cj] and vals:
-                                sd1 = convert_value(row_cells[prev_cj][sd_item_idx], True)[0]
-                                sd2 = convert_value(vals[sd_item_idx], True)[0]
-                                if isinstance(sd1, (int, float)) and isinstance(sd2, (int, float)):
-                                    se_sq = (sd1 * sd1) / n1 + (sd2 * sd2) / n2
-                            if se_sq and se_sq > 0:
-                                t_stat = (v - prev_v) / math.sqrt(se_sq)
-                                if abs(t_stat) >= z_crit:
-                                    sig_dir = 1 if t_stat > 0 else -1
                     c_bold = True if sig_dir in (1, -1, 2, -2) else (is_base or s_bold or cj == 0)
                     fkey = (c_bold, sig_dir, nfmt, bg, fcolor, s_italic, row_border)
                     final_fmt = fmt_cache.get(fkey)
@@ -1067,10 +1124,12 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                         if isinstance(v, (int, float)):
                             prev_v = v
                             prev_nfmt = nfmt
+                            prev_raw = raw
                             prev_cj = cj
                         else:
                             prev_v = None
                             prev_nfmt = None
+                            prev_raw = None
                             prev_cj = None
 
                 if is_base and k >= 1:
@@ -1114,7 +1173,7 @@ def build_main_sheets(wb, mtd_path, tables, infos, wave, convert_numbers, log, p
                       sig_exclude="Unweighted Base, Weighted Base, Effective Base",
                       sig_include_cols="",
                       sig_type="diff",
-                      side_mode="join", cancel_event=None):
+                      side_mode="join", strip_pct=False, cancel_event=None):
     T = THEME
     used = {"toc", "all_tables"}
     multi = layout == "multi"
@@ -1218,7 +1277,8 @@ def build_main_sheets(wb, mtd_path, tables, infos, wave, convert_numbers, log, p
                                     sig_exclude=sig_exclude,
                                     sig_include_cols=sig_include_cols,
                                     sig_type=sig_type,
-                                    side_mode=side_mode)
+                                    side_mode=side_mode,
+                                    strip_pct=strip_pct)
         sc = info.get("side_cols", 1)
         if sc > max_side_cols:
             max_side_cols = sc
@@ -1600,7 +1660,7 @@ def convert_mtd_to_excel(mtd_path, xlsx_path, wave="AdHoc", include_unpopulated=
                          sig_exclude="Unweighted Base, Weighted Base, Effective Base",
                          sig_include_cols="",
                          sig_type="diff",
-                         side_mode="join", cancel_event=None,
+                         side_mode="join", strip_pct=False, cancel_event=None,
                          log=print, progress=None):
     global _WB, _FMT
     if xlsxwriter is None:
@@ -1668,7 +1728,7 @@ def convert_mtd_to_excel(mtd_path, xlsx_path, wave="AdHoc", include_unpopulated=
                                  sig_inc_color=sig_inc_color, sig_dec_color=sig_dec_color,
                                  sig_exclude=sig_exclude, sig_include_cols=sig_include_cols,
                                  sig_type=sig_type, side_mode=side_mode,
-                                 cancel_event=cancel_event)
+                                 strip_pct=strip_pct, cancel_event=cancel_event)
         if stream_stats is not None:
             if stream_stats["written"] == 0:
                 raise ValueError("No tables to export (nothing selected, or no populated tables in this "
@@ -1894,6 +1954,7 @@ def run_gui():
                               values=list(SIDE_MODES.keys()), state="readonly", width=18)
     side_combo.pack(side="left", padx=6)
     numbers_var = tk.BooleanVar(value=True)
+    strip_pct_var = tk.BooleanVar(value=False)
     unpop_var = tk.BooleanVar(value=False)
     extra_var = tk.BooleanVar(value=False)
     open_var = tk.BooleanVar(value=True)
@@ -1912,6 +1973,7 @@ def run_gui():
 
     for t, v in [
             ("Convert numeric text to numbers (counts, percentages)", numbers_var),
+            ("Remove % sign from data table values (keep in side labels)", strip_pct_var),
             ("Include unpopulated tables (layout only, no values)", unpop_var),
             ("Keep MTD table names in the ToC (do not renumber T1, T2, ...)", keep_var),
             ("Collapsible row groups per table (single sheet)", group_var),
@@ -2395,7 +2457,8 @@ def run_gui():
                   sig_exclude=sig_exclude_var.get(),
                   sig_include_cols=sig_include_cols_var.get(),
                   sig_type=SIG_TYPES.get(sig_type_var.get(), "diff"),
-                  side_mode=SIDE_MODES.get(side_mode_var.get(), "join"))
+                  side_mode=SIDE_MODES.get(side_mode_var.get(), "join"),
+                  strip_pct=strip_pct_var.get())
         selections = {p: state["sel"].get(p) for p in files}
         iids = dict(state["items"])
         threading.Thread(target=worker, args=(files, kw, selections, iids, open_var.get()),
@@ -2511,6 +2574,7 @@ if __name__ == "__main__":
                              collapse_groups="--collapse-groups" in flags,
                              sig_test="--sig-test" in flags,
                              sig_threshold=sig_threshold_cli,
-                             sig_type=sig_type_cli)
+                             sig_type=sig_type_cli,
+                             strip_pct="--strip-pct" in flags)
     else:
         run_gui()
