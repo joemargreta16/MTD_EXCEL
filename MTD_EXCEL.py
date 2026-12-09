@@ -698,7 +698,7 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                 sig_include_cols="",
                 sig_type="diff",
                 side_mode="join",
-                strip_pct=False):
+                strip_pct=True):
     T = THEME
     hide = True
 
@@ -1173,7 +1173,7 @@ def build_main_sheets(wb, mtd_path, tables, infos, wave, convert_numbers, log, p
                       sig_exclude="Unweighted Base, Weighted Base, Effective Base",
                       sig_include_cols="",
                       sig_type="diff",
-                      side_mode="join", strip_pct=False, cancel_event=None):
+                      side_mode="join", strip_pct=True, cancel_event=None):
     T = THEME
     used = {"toc", "all_tables"}
     multi = layout == "multi"
@@ -1660,7 +1660,7 @@ def convert_mtd_to_excel(mtd_path, xlsx_path, wave="AdHoc", include_unpopulated=
                          sig_exclude="Unweighted Base, Weighted Base, Effective Base",
                          sig_include_cols="",
                          sig_type="diff",
-                         side_mode="join", strip_pct=False, cancel_event=None,
+                         side_mode="join", strip_pct=True, cancel_event=None,
                          log=print, progress=None):
     global _WB, _FMT
     if xlsxwriter is None:
@@ -1954,7 +1954,7 @@ def run_gui():
                               values=list(SIDE_MODES.keys()), state="readonly", width=18)
     side_combo.pack(side="left", padx=6)
     numbers_var = tk.BooleanVar(value=True)
-    strip_pct_var = tk.BooleanVar(value=False)
+    strip_pct_var = tk.BooleanVar(value=True)
     unpop_var = tk.BooleanVar(value=False)
     extra_var = tk.BooleanVar(value=False)
     open_var = tk.BooleanVar(value=True)
@@ -2575,6 +2575,6 @@ if __name__ == "__main__":
                              sig_test="--sig-test" in flags,
                              sig_threshold=sig_threshold_cli,
                              sig_type=sig_type_cli,
-                             strip_pct="--strip-pct" in flags)
+                             strip_pct="--keep-pct" not in flags)
     else:
         run_gui()
