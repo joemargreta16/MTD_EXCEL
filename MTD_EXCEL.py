@@ -117,6 +117,25 @@ PCT_RE = re.compile(r"^-?\d+(\.\d+)?%$")
 ROW_RC_RE = re.compile(r"[Rr](\d+):(\d+)")
 BR_RE = re.compile(r"<\s*br\s*[/\\]?\s*>", re.I)
 _AUTO_AXIS_RE = re.compile(r"^(_?custom|b\d+)$", re.I)
+_RAW_VAR_RE = re.compile(r"^(?:[a-z]{1,4}_[A-Za-z0-9_]+|[A-Z][A-Z0-9]*_[A-Z0-9_]+)$")
+
+
+def _clean_axis_alias(ax):
+    raw_lbl = (ax.get("label") or "").strip()
+    if not raw_lbl:
+        return ""
+    if _AUTO_AXIS_RE.match(raw_lbl):
+        return ""
+    clean_lbl = re.sub(r"\.(Coding|Categories)$", "", raw_lbl).strip()
+    ax_name = re.sub(r"\.(Coding|Categories)$", "", (ax.get("name") or "").strip())
+    ax_mdm = re.sub(r"\.(Coding|Categories)$", "", (ax.get("mdm") or "").strip())
+    if clean_lbl and clean_lbl in {ax_name, ax_mdm}:
+        return ""
+    if _RAW_VAR_RE.match(clean_lbl):
+        return ""
+    return raw_lbl
+
+
 _NUM_FMTS = {0: "0", 1: "0.0", 2: "0.00", 3: "0.000", 4: "0.0000"}
 _PCT_FMTS = {0: "0%", 1: "0.0%", 2: "0.00%", 3: "0.000%"}
 _COL_ATTRS = tuple(f"c{i}" for i in range(1, 2001))
@@ -364,9 +383,8 @@ def expand_axis(ax, include_axis_label=False):
     if not ax["elements"]:
         out = nested
     if include_axis_label:
-        raw_lbl = (ax.get("label") or "").strip()
-        ax_lbl = raw_lbl if raw_lbl else banner_text(ax).strip()
-        if ax_lbl and not _AUTO_AXIS_RE.match(ax_lbl):
+        ax_lbl = _clean_axis_alias(ax)
+        if ax_lbl:
             out = [([ax_lbl] + path, hid, sub_flag, has_cv)
                    for path, hid, sub_flag, has_cv in out]
     return out
@@ -481,14 +499,12 @@ def parse_annotations(node):
 
 
 def banner_text(axis):
-    lbl = (axis["label"] or "").strip()
-    name = (lbl or axis["mdm"] or axis["name"] or "").strip()
-    name = re.sub(r"\.(Coding|Categories)$", "", name)
-    if not name or (not lbl and _AUTO_AXIS_RE.match(name)) or _AUTO_AXIS_RE.match(lbl):
+    alias = _clean_axis_alias(axis)
+    if not alias:
         return " "
     if axis["elements"] and not axis.get("subaxes") and all(e["type"] == "Base" for e in axis["elements"]):
         return " "
-    return name
+    return alias
 
 
 def title_and_base(table, annotations):
