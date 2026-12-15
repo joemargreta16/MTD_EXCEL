@@ -71,6 +71,12 @@ SIDE_MODES = {
     "Split (Auto up to 5)": "split_auto",
 }
 
+CELL_FILTERS = {
+    "As is (All)": "all",
+    "Counts only": "counts",
+    "Percentage only": "percent",
+}
+
 SIG_TYPES = {
     "Point-to-Point Diff": "diff",
     "Z-Test vs. Previous": "z_prev",
@@ -714,7 +720,8 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                 sig_include_cols="",
                 sig_type="diff",
                 side_mode="join",
-                strip_pct=True):
+                strip_pct=True,
+                cell_filter="all"):
     T = THEME
     hide = True
 
@@ -732,7 +739,13 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
     if len(info["layers"]) > 1:
         log(f"  note: {name} has {len(info['layers'])} layers; only the first is written")
     item_types = info["cell_items"]
-    n_items = max(1, len(item_types))
+    if cell_filter == "counts" and item_types:
+        active_indices = [i for i, it in enumerate(item_types) if "count" in it.lower()] or list(range(len(item_types)))
+    elif cell_filter == "percent" and item_types:
+        active_indices = [i for i, it in enumerate(item_types) if "percent" in it.lower()] or list(range(len(item_types)))
+    else:
+        active_indices = list(range(max(1, len(item_types))))
+    n_items = len(active_indices)
 
     groups, n_top, note, n_hidden_cols, col_report = top_layout(info, layer, hide, omit_hidden_cols, map_mode)
     if note:
@@ -902,7 +915,7 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
 
     sd_item_idx = next((idx_i for idx_i, it in enumerate(item_types) if "stddev" in it.lower()), None)
     se_item_idx = next((idx_i for idx_i, it in enumerate(item_types) if "stderr" in it.lower()), None)
-    has_pct_item = any("percent" in it.lower() for it in item_types)
+    has_pct_item = any("percent" in item_types[i].lower() for i in active_indices if i < len(item_types))
 
     fmt_cache = {}
     for ax in side_axes:
@@ -917,6 +930,7 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
             idx += 1
             key_r = row_keys[idx - 1]
             is_base = e["type"] == "Base"
+            is_any_base = e["type"] in ("Base", "UnweightedBase", "EffectiveBase") or "base" in (e.get("label") or "").lower()
             is_stat = e["type"] in STAT_TYPES
             if base_size is None and is_base and key_r is not None:
                 v0 = layer.get((key_r, first_col_key))
@@ -975,12 +989,12 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                         sib_sd_kr = sib_kr
                     elif sib_se_kr is None and (sib_t in ("StdErr", "StandardError") or "standard error" in sib_l or "stderr" in sib_l or "std err" in sib_l):
                         sib_se_kr = sib_kr
-            for k in range(n_items):
-                rr = r + k
+            for row_pos, k in enumerate(active_indices):
+                rr = r + row_pos
                 srow(rr, th(15.75))
                 itype_low = item_types[k].lower() if k < len(item_types) else ""
                 is_pct_row = "percent" in itype_low
-                is_count_row = ("count" in itype_low) or (has_pct_item and not is_pct_row and not is_stat and not is_mean_elem)
+                is_count_row = has_pct_item and (("count" in itype_low) or (not is_pct_row and not is_stat and not is_mean_elem))
                 is_mean_row = is_mean_elem or ("mean" in itype_low)
                 prev_v = None
                 prev_nfmt = None
@@ -992,13 +1006,18 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                 tot_cj = None
                 if sig_test and sig_type == "z_total" and row_cells:
                     t_vals = row_cells[0]
-                    t_raw = t_vals[k] if t_vals is not None and k < len(t_vals) else None
+                    if t_vals is not None and k < len(t_vals):
+                        t_raw = t_vals[k]
+                    elif row_pos == 0 and (is_any_base or is_stat) and t_vals is not None and len(t_vals) > 0:
+                        t_raw = t_vals[0]
+                    else:
+                        t_raw = None
                     tv, tnfmt = convert_value(t_raw, convert_numbers, strip_pct)
                     if isinstance(tv, (int, float)):
                         tot_v = (tv, tnfmt)
                         tot_raw = t_raw
                         tot_cj = 0
-                row_border = border if k == 0 else "mtd"
+                row_border = border if row_pos == 0 else "mtd"
                 rr0 = rr - 1
                 for cj, vals in enumerate(row_cells):
                     cur_grp = col_groups[cj]
@@ -1008,7 +1027,12 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                         prev_raw = None
                         prev_cj = None
                         prev_grp = cur_grp
-                    raw = vals[k] if vals is not None and k < len(vals) else None
+                    if vals is not None and k < len(vals):
+                        raw = vals[k]
+                    elif row_pos == 0 and (is_any_base or is_stat) and vals is not None and len(vals) > 0:
+                        raw = vals[0]
+                    else:
+                        raw = None
                     v, nfmt = convert_value(raw, convert_numbers, strip_pct)
                     sig_dir = 0
                     col_inc = col_sig_included[cj]
@@ -1148,7 +1172,7 @@ def write_block(ws, r0, name, info, toc_row, convert_numbers, log, omit_hidden_c
                             prev_raw = None
                             prev_cj = None
 
-                if is_base and k >= 1:
+                if is_base and row_pos >= 1:
                     merge(ws, rr, data_col0, rr, last_col, None,
                           tfm(6, bold=True, color=fcolor, bg=bg, border="mtd",
                               align="center", nf="0%"))
@@ -1189,7 +1213,7 @@ def build_main_sheets(wb, mtd_path, tables, infos, wave, convert_numbers, log, p
                       sig_exclude="Unweighted Base, Weighted Base, Effective Base",
                       sig_include_cols="",
                       sig_type="diff",
-                      side_mode="join", strip_pct=True, cancel_event=None):
+                      side_mode="join", strip_pct=True, cell_filter="all", cancel_event=None):
     T = THEME
     used = {"toc", "all_tables"}
     multi = layout == "multi"
@@ -1294,7 +1318,8 @@ def build_main_sheets(wb, mtd_path, tables, infos, wave, convert_numbers, log, p
                                     sig_include_cols=sig_include_cols,
                                     sig_type=sig_type,
                                     side_mode=side_mode,
-                                    strip_pct=strip_pct)
+                                    strip_pct=strip_pct,
+                                    cell_filter=cell_filter)
         sc = info.get("side_cols", 1)
         if sc > max_side_cols:
             max_side_cols = sc
@@ -1676,7 +1701,7 @@ def convert_mtd_to_excel(mtd_path, xlsx_path, wave="AdHoc", include_unpopulated=
                          sig_exclude="Unweighted Base, Weighted Base, Effective Base",
                          sig_include_cols="",
                          sig_type="diff",
-                         side_mode="join", strip_pct=True, cancel_event=None,
+                         side_mode="join", strip_pct=True, cell_filter="all", cancel_event=None,
                          log=print, progress=None):
     global _WB, _FMT
     if xlsxwriter is None:
@@ -1744,7 +1769,7 @@ def convert_mtd_to_excel(mtd_path, xlsx_path, wave="AdHoc", include_unpopulated=
                                  sig_inc_color=sig_inc_color, sig_dec_color=sig_dec_color,
                                  sig_exclude=sig_exclude, sig_include_cols=sig_include_cols,
                                  sig_type=sig_type, side_mode=side_mode,
-                                 strip_pct=strip_pct, cancel_event=cancel_event)
+                                 strip_pct=strip_pct, cell_filter=cell_filter, cancel_event=cancel_event)
         if stream_stats is not None:
             if stream_stats["written"] == 0:
                 raise ValueError("No tables to export (nothing selected, or no populated tables in this "
@@ -1961,14 +1986,21 @@ def run_gui():
 
     wave_var = tk.StringVar(value="AdHoc")
     side_mode_var = tk.StringVar(value="Join (1 col)")
+    cell_filter_var = tk.StringVar(value="As is (All)")
     wave_row = ttk.Frame(opt)
-    wave_row.pack(fill="x", pady=(0, 6))
+    wave_row.pack(fill="x", pady=(0, 4))
     ttk.Label(wave_row, text="Wave:").pack(side="left")
     ttk.Entry(wave_row, textvariable=wave_var, width=18).pack(side="left", padx=(6, 12))
     ttk.Label(wave_row, text="Side nesting:").pack(side="left")
     side_combo = ttk.Combobox(wave_row, textvariable=side_mode_var,
                               values=list(SIDE_MODES.keys()), state="readonly", width=18)
     side_combo.pack(side="left", padx=6)
+    cell_row = ttk.Frame(opt)
+    cell_row.pack(fill="x", pady=(0, 6))
+    ttk.Label(cell_row, text="Cell data:").pack(side="left")
+    cell_combo = ttk.Combobox(cell_row, textvariable=cell_filter_var,
+                              values=list(CELL_FILTERS.keys()), state="readonly", width=18)
+    cell_combo.pack(side="left", padx=6)
     numbers_var = tk.BooleanVar(value=True)
     strip_pct_var = tk.BooleanVar(value=True)
     unpop_var = tk.BooleanVar(value=False)
@@ -2474,7 +2506,8 @@ def run_gui():
                   sig_include_cols=sig_include_cols_var.get(),
                   sig_type=SIG_TYPES.get(sig_type_var.get(), "diff"),
                   side_mode=SIDE_MODES.get(side_mode_var.get(), "join"),
-                  strip_pct=strip_pct_var.get())
+                  strip_pct=strip_pct_var.get(),
+                  cell_filter=CELL_FILTERS.get(cell_filter_var.get(), "all"))
         selections = {p: state["sel"].get(p) for p in files}
         iids = dict(state["items"])
         threading.Thread(target=worker, args=(files, kw, selections, iids, open_var.get()),
@@ -2591,6 +2624,7 @@ if __name__ == "__main__":
                              sig_test="--sig-test" in flags,
                              sig_threshold=sig_threshold_cli,
                              sig_type=sig_type_cli,
-                             strip_pct="--keep-pct" not in flags)
+                             strip_pct="--keep-pct" not in flags,
+                             cell_filter=("counts" if "--counts-only" in flags else ("percent" if "--percent-only" in flags else "all")))
     else:
         run_gui()
