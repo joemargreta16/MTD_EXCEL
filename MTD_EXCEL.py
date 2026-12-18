@@ -1768,6 +1768,67 @@ def _extract_all_tables_iter(mtd_path, include_unpopulated, wanted=None, stats=N
 # --------------------------------------------------------------------------
 # Main conversion
 # --------------------------------------------------------------------------
+def populate_mtd_via_tom(mtd_path, log=print):
+    """Populate/recalculate tables in a TOM-generated .mtd via Windows COM before Excel export."""
+    if not sys.platform.startswith("win"):
+        log("  note: TOM table generation requires Windows COM (win32com/pythoncom).")
+        return False
+    try:
+        import pythoncom
+        import win32com.client
+    except ImportError:
+        log("  note: pywin32 is not installed; skipping TOM table generation.")
+        return False
+
+    abs_mtd = os.path.abspath(mtd_path)
+    base_no_ext = os.path.splitext(abs_mtd)[0]
+    ddf_path = base_no_ext + ".ddf" if os.path.exists(base_no_ext + ".ddf") else None
+    mdd_path = base_no_ext + ".mdd" if os.path.exists(base_no_ext + ".mdd") else None
+
+    co_init = False
+    try:
+        pythoncom.CoInitialize()
+        co_init = True
+        try:
+            from win32com.client import gencache
+            doc = gencache.EnsureDispatch("TOM.Document")
+        except Exception:
+            doc = win32com.client.Dispatch("TOM.Document")
+        doc.Open(abs_mtd)
+        ds = getattr(doc, "DataSet", None)
+        if ds is not None and ddf_path:
+            try:
+                if mdd_path:
+                    ds.Load(mdd_path, "mrDataFileDsc", ddf_path)
+                else:
+                    ds.Load(ddf_path, "mrDataFileDsc", ddf_path)
+            except Exception:
+                pass
+        for method_name in ("GenerateAllTables", "GenerateTables", "Populate", "Refresh", "Recalculate"):
+            fn = getattr(doc, method_name, None)
+            if callable(fn):
+                try:
+                    fn()
+                    break
+                except Exception:
+                    continue
+        try:
+            doc.Save(abs_mtd)
+        except Exception:
+            doc.Save()
+        log(f"  populated MTD tables via TOM: {os.path.basename(abs_mtd)}")
+        return True
+    except Exception as e:
+        log(f"  warning: TOM table generation skipped ({e})")
+        return False
+    finally:
+        if co_init:
+            try:
+                pythoncom.CoUninitialize()
+            except Exception:
+                pass
+
+
 def convert_mtd_to_excel(mtd_path, xlsx_path, wave="AdHoc", include_unpopulated=False,
                          extra_sheets=False, convert_numbers=True,
                          layout="single", theme="Kantar Gold", keep_mtd_names=False,
@@ -1777,7 +1838,8 @@ def convert_mtd_to_excel(mtd_path, xlsx_path, wave="AdHoc", include_unpopulated=
                          sig_exclude="Unweighted Base, Weighted Base, Effective Base",
                          sig_include_cols="",
                          sig_type="diff",
-                         side_mode="join", strip_pct=True, cell_filter="all", cancel_event=None,
+                         side_mode="join", strip_pct=True, cell_filter="all",
+                         generate_tom_tables=False, cancel_event=None,
                          log=print, progress=None):
     global _WB, _FMT
     if xlsxwriter is None:
@@ -1785,6 +1847,8 @@ def convert_mtd_to_excel(mtd_path, xlsx_path, wave="AdHoc", include_unpopulated=
                            "Install it with:  pip install xlsxwriter")
     t_start = time.time()
     apply_theme(theme)
+    if generate_tom_tables:
+        populate_mtd_via_tom(mtd_path, log=log)
     log(f"Reading {mtd_path}")
     root = None
     infos = None
@@ -2077,6 +2141,7 @@ def run_gui():
     cell_combo.pack(side="left", padx=6)
     numbers_var = tk.BooleanVar(value=True)
     strip_pct_var = tk.BooleanVar(value=True)
+    tom_gen_var = tk.BooleanVar(value=False)
     unpop_var = tk.BooleanVar(value=False)
     extra_var = tk.BooleanVar(value=False)
     open_var = tk.BooleanVar(value=True)
@@ -2096,6 +2161,7 @@ def run_gui():
     for t, v in [
             ("Convert numeric text to numbers (counts, percentages)", numbers_var),
             ("Remove % sign from data table values (keep in side labels)", strip_pct_var),
+            ("Generate/populate tables via TOM before export (for Python-built MTDs)", tom_gen_var),
             ("Include unpopulated tables (layout only, no values)", unpop_var),
             ("Keep MTD table names in the ToC (do not renumber T1, T2, ...)", keep_var),
             ("Collapsible row groups per table (single sheet)", group_var),
@@ -2581,7 +2647,8 @@ def run_gui():
                   sig_type=SIG_TYPES.get(sig_type_var.get(), "diff"),
                   side_mode=SIDE_MODES.get(side_mode_var.get(), "join"),
                   strip_pct=strip_pct_var.get(),
-                  cell_filter=CELL_FILTERS.get(cell_filter_var.get(), "all"))
+                  cell_filter=CELL_FILTERS.get(cell_filter_var.get(), "all"),
+                  generate_tom_tables=tom_gen_var.get())
         selections = {p: state["sel"].get(p) for p in files}
         iids = dict(state["items"])
         threading.Thread(target=worker, args=(files, kw, selections, iids, open_var.get()),
@@ -2699,6 +2766,7 @@ if __name__ == "__main__":
                              sig_threshold=sig_threshold_cli,
                              sig_type=sig_type_cli,
                              strip_pct="--keep-pct" not in flags,
-                             cell_filter=("counts" if "--counts-only" in flags else ("percent" if "--percent-only" in flags else "all")))
+                             cell_filter=("counts" if "--counts-only" in flags else ("percent" if "--percent-only" in flags else "all")),
+                             generate_tom_tables="--generate-tom" in flags)
     else:
         run_gui()
