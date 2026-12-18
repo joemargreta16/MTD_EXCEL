@@ -1,1 +1,3 @@
-In SigTest, if I select "Sig Test Legend (Dual Z-Test (90% + 95%))", there is a rule of "Below Min Base (n<30)", but it contradicts the excluded rows example Unweighted Base, Weighted Base, Effective Base.
+Reading C:/Users/GretaJ/OneDrive - Kantar/Documents/JOBS/PROJECTS/LEX PROJECTS/Link_Chill/MDD/KAP400269275_RFS_Cleaned_FINAL.mtd
+ERROR KAP400269275_RFS_Cleaned_FINAL.mtd: No tables to export (nothing selected, or no populated tables in this MTD - tick 'Include unpopulated tables' to export the layout only).
+
