@@ -451,8 +451,12 @@ def _has_any_cell_payload(table):
         return True
     for el in table.iter():
         tag_l = el.tag.lower()
-        if tag_l in ("cell", "cellvalue", "value", "v", "stat", "statistic", "datum", "data", "entry") and (el.text or "").strip():
-            return True
+        if tag_l in ("cell", "cellvalue", "value", "v", "stat", "statistic", "datum", "data", "entry"):
+            if (el.text or "").strip():
+                return True
+            for k, val in el.attrib.items():
+                if k.lower() in ("value", "val", "v", "count", "percent", "text") and str(val).strip():
+                    return True
     return False
 
 
@@ -478,16 +482,28 @@ def parse_cell_values(table, n_items=0):
         rows = layer.findall("row") or [el for el in layer.iter() if el.tag.lower() == "row"]
         for row in rows:
             attrib = row.attrib
-            r_str = attrib.get("Row", "")
-            if len(r_str) < 4 or r_str[0] not in ("r", "R"):
-                continue
-            r_part, sep, c_part = r_str[1:].partition(":")
-            if not sep:
-                continue
-            try:
-                r_i, c_i = int(r_part), int(c_part)
-            except ValueError:
-                continue
+            r_str = attrib.get("Row") or attrib.get("row") or attrib.get("Index") or attrib.get("Name") or ""
+            r_clean = r_str.strip()
+            if len(r_clean) >= 2 and r_clean[0] in ("r", "R") and ":" in r_clean[1:]:
+                r_part, _, c_part = r_clean[1:].partition(":")
+                try:
+                    r_i, c_i = int(r_part), int(c_part)
+                except ValueError:
+                    continue
+            elif ":" in r_clean:
+                r_part, _, c_part = r_clean.partition(":")
+                try:
+                    r_i, c_i = int(r_part), int(c_part)
+                except ValueError:
+                    continue
+            else:
+                m_nums = re.findall(r"\d+", r_clean)
+                if len(m_nums) >= 2:
+                    r_i, c_i = int(m_nums[0]), int(m_nums[1])
+                elif len(m_nums) == 1:
+                    r_i, c_i = int(m_nums[0]), 1
+                else:
+                    continue
             get = attrib.get
             col_entries = []
             for ci_num in range(1, 513):
@@ -514,6 +530,11 @@ def parse_cell_values(table, n_items=0):
             if not vals and len(row):
                 for cell in row:
                     ctxt = (cell.text or "").strip()
+                    if not ctxt:
+                        for ak in ("Value", "value", "Val", "val", "v", "V", "Text", "text", "Count", "Percent"):
+                            if ak in cell.attrib and str(cell.attrib[ak]).strip():
+                                ctxt = str(cell.attrib[ak]).strip()
+                                break
                     if ctxt:
                         vals.append(ctxt)
             if not vals:
