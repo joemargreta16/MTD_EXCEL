@@ -429,13 +429,28 @@ def expand_side(ax):
     return out
 
 
+def _has_row_value(row):
+    if any(k.startswith("c") and k[1:].isdigit() and row.attrib[k] != "" for k in row.attrib):
+        return True
+    for child in row:
+        if (child.text or "").strip() != "" or any((gc.text or "").strip() != "" for gc in child):
+            return True
+    return False
+
+
 def table_has_data(table):
     cv = table.find("CellValues")
     if cv is None:
         return False
-    for layer in cv.findall("Layer") or [cv]:
-        for row in layer.findall("row"):
-            if "c1" in row.attrib:
+    layers = cv.findall("Layer")
+    if not layers:
+        layers = [cv]
+    for layer in layers:
+        rows = layer.findall("row")
+        if not rows:
+            rows = [el for el in layer.iter() if el.tag.lower() == "row"]
+        for row in rows:
+            if _has_row_value(row):
                 return True
     return False
 
@@ -452,7 +467,8 @@ def parse_cell_values(table, n_items=0):
     result = []
     for layer in layers:
         data = {}
-        for row in layer.findall("row"):
+        rows = layer.findall("row") or [el for el in layer.iter() if el.tag.lower() == "row"]
+        for row in rows:
             attrib = row.attrib
             r_str = attrib.get("Row", "")
             if len(r_str) < 4 or r_str[0] not in ("r", "R"):
@@ -465,21 +481,35 @@ def parse_cell_values(table, n_items=0):
             except ValueError:
                 continue
             get = attrib.get
-            vals = []
-            for key in _COL_ATTRS:
-                v = get(key)
-                if v is None:
-                    break
-                vals.append(v)
+            col_entries = []
+            for ci_num in range(1, 513):
+                v = get(f"c{ci_num}")
+                if v is not None:
+                    col_entries.append((ci_num, v))
+            if col_entries:
+                c_nums = [cn for cn, _ in col_entries]
+                vals = [v for _, v in col_entries]
+                if c_nums[0] > 1 or c_nums != list(range(c_nums[0], c_nums[0] + len(c_nums))):
+                    # Sparse cN attributes (e.g., c3="42" without c1/c2)
+                    if n_items and len(vals) > n_items and len(vals) % n_items == 0:
+                        chunks = len(vals) // n_items
+                        for cn, cv_val in col_entries:
+                            for j in range(chunks):
+                                data[(r_i, (c_i - 1) * chunks + (cn - 1) * chunks + j + 1)] = [cv_val]
+                    else:
+                        for cn, cv_val in col_entries:
+                            data[(r_i, (c_i - 1) + cn)] = [cv_val]
+                    continue
             else:
-                i = len(_COL_ATTRS) + 1
-                while True:
-                    v = get(f"c{i}")
-                    if v is None:
-                        break
-                    vals.append(v)
-                    i += 1
+                vals = []
 
+            if not vals and len(row):
+                for cell in row:
+                    ctxt = (cell.text or "").strip()
+                    if ctxt:
+                        vals.append(ctxt)
+            if not vals:
+                continue
             if n_items and len(vals) > n_items and len(vals) % n_items == 0:
                 chunks = len(vals) // n_items
                 for j in range(chunks):
@@ -1455,12 +1485,22 @@ def _iter_table_blocks_buffered(path, chunk_size=_IO_BUF_SIZE):
 
 
 def _parse_table_summary(block, body, end, attrs):
-    has_data, rp, tries = False, block.find(b"<row", body, end), 0
-    while rp != -1 and tries < 5:
-        head = block[rp:rp + 600].split(b">", 1)[0]
-        if re.match(rb"<row\s", head) and re.search(rb"\sc1\s*=", head):
-            has_data = True
-            break
+    has_data = False
+    cv_pos = block.find(b"<CellValues", body, end)
+    search_start = cv_pos if cv_pos != -1 else body
+    rp, tries = block.find(b"<row", search_start, end), 0
+    while rp != -1 and tries < 25:
+        end_tag_pos = block.find(b">", rp, end)
+        if end_tag_pos != -1:
+            head = block[rp:end_tag_pos + 1]
+            if re.match(rb"<row[\s/>]", head) and re.search(rb"\sc\d+\s*=", head):
+                has_data = True
+                break
+            if not head.rstrip(b"/>").endswith(b"/"):
+                close_p = block.find(b"</row>", end_tag_pos + 1, end)
+                if close_p != -1 and block[end_tag_pos + 1:close_p].strip():
+                    has_data = True
+                    break
         rp = block.find(b"<row", rp + 4, end)
         tries += 1
     annots = []
