@@ -430,29 +430,37 @@ def expand_side(ax):
 
 
 def _has_row_value(row):
-    if any(k.startswith("c") and k[1:].isdigit() and row.attrib[k] != "" for k in row.attrib):
-        return True
+    for k, v in row.attrib.items():
+        if k.startswith("c") and k[1:].isdigit() and str(v).strip() != "":
+            return True
     for child in row:
         if (child.text or "").strip() != "" or any((gc.text or "").strip() != "" for gc in child):
             return True
     return False
 
 
+def _any_row_has_data(node):
+    for el in node.iter():
+        if el.tag.lower() == "row" and _has_row_value(el):
+            return True
+    return False
+
+
+def _has_any_cell_payload(table):
+    if _any_row_has_data(table):
+        return True
+    for el in table.iter():
+        tag_l = el.tag.lower()
+        if tag_l in ("cell", "cellvalue", "value", "v", "stat", "statistic", "datum", "data", "entry") and (el.text or "").strip():
+            return True
+    return False
+
+
 def table_has_data(table):
     cv = table.find("CellValues")
-    if cv is None:
-        return False
-    layers = cv.findall("Layer")
-    if not layers:
-        layers = [cv]
-    for layer in layers:
-        rows = layer.findall("row")
-        if not rows:
-            rows = [el for el in layer.iter() if el.tag.lower() == "row"]
-        for row in rows:
-            if _has_row_value(row):
-                return True
-    return False
+    if cv is not None and _has_any_cell_payload(cv):
+        return True
+    return _has_any_cell_payload(table)
 
 
 def parse_cell_items(node):
@@ -1488,19 +1496,26 @@ def _parse_table_summary(block, body, end, attrs):
     has_data = False
     cv_pos = block.find(b"<CellValues", body, end)
     search_start = cv_pos if cv_pos != -1 else body
-    rp, tries = block.find(b"<row", search_start, end), 0
-    while rp != -1 and tries < 25:
+    rp = block.find(b"<row", search_start, end)
+    if rp == -1 and search_start != body:
+        rp = block.find(b"<row", body, end)
+    tries = 0
+    while rp != -1 and tries < 200:
         end_tag_pos = block.find(b">", rp, end)
         if end_tag_pos != -1:
             head = block[rp:end_tag_pos + 1]
-            if re.match(rb"<row[\s/>]", head) and re.search(rb"\sc\d+\s*=", head):
-                has_data = True
-                break
-            if not head.rstrip(b"/>").endswith(b"/"):
-                close_p = block.find(b"</row>", end_tag_pos + 1, end)
-                if close_p != -1 and block[end_tag_pos + 1:close_p].strip():
-                    has_data = True
+            if re.match(rb"<row[\s/>]", head):
+                for m_attr in re.finditer(rb'\sc(\d+)\s*=\s*(["\'])(.*?)\2', head):
+                    if m_attr.group(3).strip():
+                        has_data = True
+                        break
+                if has_data:
                     break
+                if not head.rstrip(b"/>").endswith(b"/"):
+                    close_p = block.find(b"</row>", end_tag_pos + 1, end)
+                    if close_p != -1 and block[end_tag_pos + 1:close_p].strip():
+                        has_data = True
+                        break
         rp = block.find(b"<row", rp + 4, end)
         tries += 1
     annots = []
@@ -1762,8 +1777,7 @@ def convert_mtd_to_excel(mtd_path, xlsx_path, wave="AdHoc", include_unpopulated=
             log(f"  WARNING: {len(missing)} selected table(s) not found: "
                 + ", ".join(sorted(missing)[:10]) + (" ..." if len(missing) > 10 else ""))
         if not tables:
-            raise ValueError("No tables to export (nothing selected, or no populated tables in this "
-                             "MTD - tick 'Include unpopulated tables' to export the layout only).")
+            raise ValueError("No tables to export â€” this MTD may contain unpopulated/layout-only tables (try ticking 'Include unpopulated tables'), or no matching tables were selected.")
     elif not extra_sheets:
         stream_stats = {"total": 0, "written": 0}
         tables = _extract_all_tables_iter(mtd_path, include_unpopulated, stats=stream_stats)
@@ -1787,8 +1801,7 @@ def convert_mtd_to_excel(mtd_path, xlsx_path, wave="AdHoc", include_unpopulated=
             log(f"Found {len(all_tables)} table(s); writing {len(tables)}"
                 + (f" ({skipped} empty/unpopulated skipped)" if skipped else ""))
         if not tables:
-            raise ValueError("No tables to export (nothing selected, or no populated tables in this "
-                             "MTD - tick 'Include unpopulated tables' to export the layout only).")
+            raise ValueError("No tables to export â€” this MTD may contain unpopulated/layout-only tables (try ticking 'Include unpopulated tables'), or no matching tables were selected.")
         infos = [build_table_info(t) for t in tables]
 
     if progress:
