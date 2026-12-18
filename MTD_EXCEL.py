@@ -2680,4 +2680,4 @@ if __name__ == "__main__":
                              strip_pct="--keep-pct" not in flags,
                              cell_filter=("counts" if "--counts-only" in flags else ("percent" if "--percent-only" in flags else "all")))
     else:
-        run_gui() 
+        run_gui()
